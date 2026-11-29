@@ -144,11 +144,11 @@ with st.sidebar:
     )
     scroll_speed = st.slider(
         "Velocidad de desplazamiento",
-        min_value=0.25,
+        min_value=0.05,
         max_value=1.80,
-        value=0.75,
+        value=0.45,
         step=0.05,
-        help="Controla qué tan rápido avanza el texto en el recorrido.",
+        help="Controla qué tan lento o rápido avanza el texto en el recorrido.",
     )
 
 WIDTH, HEIGHT = 960, 540
@@ -380,13 +380,14 @@ def render_clean_gif_frame(
 
     start_y = HEIGHT * 0.78
     effective_block_h = _estimate_effective_height(step_heights, start_y, tilt)
-    # Garantiza que en progress = 1.0 la última línea salga por completo por encima del cuadro
     full_exit_y = -(effective_block_h + last_line_h + 60.0)
     total_travel = start_y - full_exit_y
 
-    # Permite que la velocidad acelere o desacelere el tramo, asegurando el recorrido completo al final
-    paced_progress = min(max(progress * max(speed, 0.05), 0.0), 1.0) if speed >= 1.0 else (
-        min(max(progress * (0.55 + 0.45 * speed), 0.0), 1.0) if progress < 1.0 else 1.0
+    # Permite desplazamientos bien lentos cuando speed < 1.0 y concluye limpio al final
+    paced_progress = (
+        min(max(progress * max(speed, 0.05), 0.0), 1.0)
+        if speed >= 1.0
+        else (min(max(progress * (0.20 + 0.80 * speed), 0.0), 1.0) if progress < 1.0 else 1.0)
     )
     current_y = start_y - paced_progress * total_travel
 
@@ -412,7 +413,8 @@ def render_clean_gif_frame(
             continue
 
         scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        mask = scaled_l.point(lambda val: 255 if val > 48 else 0, mode="1")
+        # Umbral equilibrado (85) para mantener bordes nítidos sin perder tildes ni "ñ"
+        mask = scaled_l.point(lambda val: 255 if val > 85 else 0, mode="1")
 
         scaled_pad_x = p["pad_x"] * uniform_scale
         scaled_pad_y = p["pad_y"] * uniform_scale
@@ -421,7 +423,6 @@ def render_clean_gif_frame(
         scaled_block_left = fixed_center_x - (scaled_block_w * 0.5)
         scaled_block_right = scaled_block_left + scaled_block_w
 
-        # Posición horizontal exacta en flotante sin redondeos previos que causen tambaleo
         if align_mode == "left":
             exact_paste_x = scaled_block_left - scaled_pad_x
         elif align_mode == "right":
