@@ -11,6 +11,18 @@ st.title("Galactic Crawl Studio (GIF Transparente)")
 st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, tildes reales y letras sin encogerse ni unirse.")
 
 FONT_OPTIONS = {
+    "Español Pro (Noto Sans Bold)": {
+        "paths": [
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+            "/tmp/NotoSans-Bold.ttf",
+        ],
+        "url": "https://github.com/google/fonts/raw/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
+        "fallback_url": "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans-Bold.ttf",
+        "tmp_path": "/tmp/NotoSans-Bold.ttf",
+    },
     "Sans Bold": {
         "paths": [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -144,9 +156,8 @@ TEXT_BLOCK_RATIO = 0.80
 
 
 def clean_str(val: str) -> str:
-    # Normaliza a NFC para unificar vocales con tilde/diéresis (á, é, í, ó, ú, ü)
+    # Normaliza a NFC para unificar vocales con tilde/diéresis y ñ (á, é, í, ó, ú, ü, ñ)
     normalized = unicodedata.normalize("NFC", val or "")
-    # Asegura que secuencias combinadas sueltas queden compuestas cuando exista forma NFC
     return unicodedata.normalize("NFC", normalized)
 
 
@@ -154,22 +165,40 @@ def pt_to_canvas_px(pt_value: float) -> int:
     return max(int(round(pt_value * 1.5)), 14)
 
 
+def _font_supports_spanish_glyphs(font_path: str) -> bool:
+    try:
+        test_font = ImageFont.truetype(font_path, 24, encoding="unic")
+        img = Image.new("L", (160, 60), 0)
+        draw = ImageDraw.Draw(img)
+        bbox = draw.textbbox((10, 10), "ñÑáéíóúÁÉÍÓÚ", font=test_font)
+        return (bbox[2] - bbox[0]) > 10 and (bbox[3] - bbox[1]) > 8
+    except Exception:
+        return False
+
+
 def resolve_font_file(family_key: str) -> str | None:
-    cfg = FONT_OPTIONS.get(family_key, FONT_OPTIONS["Sans Bold"])
+    cfg = FONT_OPTIONS.get(family_key, FONT_OPTIONS["Español Pro (Noto Sans Bold)"])
+    for p in cfg["paths"]:
+        if p and os.path.isfile(p) and os.path.getsize(p) > 10000:
+            if _font_supports_spanish_glyphs(p):
+                return p
+
+    tmp_path = cfg.get("tmp_path")
+    urls = [u for u in [cfg.get("url"), cfg.get("fallback_url")] if u]
+    for url in urls:
+        if tmp_path:
+            try:
+                if not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) < 10000:
+                    urllib.request.urlretrieve(url, tmp_path)
+                if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 10000:
+                    if _font_supports_spanish_glyphs(tmp_path):
+                        return tmp_path
+            except Exception:
+                pass
+
     for p in cfg["paths"]:
         if p and os.path.isfile(p) and os.path.getsize(p) > 10000:
             return p
-
-    tmp_path = cfg.get("tmp_path")
-    url = cfg.get("url")
-    if tmp_path and url:
-        try:
-            if not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) < 10000:
-                urllib.request.urlretrieve(url, tmp_path)
-            if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 10000:
-                return tmp_path
-        except Exception:
-            pass
 
     return None
 
@@ -248,7 +277,7 @@ def build_base_line_images(
 ):
     fixed_block_w = int(round(WIDTH * TEXT_BLOCK_RATIO))
     pad_x = 22
-    pad_y = 32  # Margen superior e inferior ampliado para tildes y diéresis en cualquier tamaño
+    pad_y = 32  # Margen superior e inferior ampliado para tildes, diéresis y ñ en cualquier tamaño
 
     prepared = []
     for item in lines_data:
@@ -334,20 +363,16 @@ def render_clean_gif_frame(
     last_line_h = max(step_heights[-1], 40.0) if step_heights else 40.0
 
     start_y = HEIGHT * 0.72
-    # Recorrido completo hasta que la última línea salga totalmente por la parte superior
     end_y = -(total_height + last_line_h + 45.0)
     current_y = start_y - (progress * speed) * (start_y - end_y)
 
     fixed_center_x = WIDTH // 2
     fixed_block_w = int(round(WIDTH * TEXT_BLOCK_RATIO))
 
-    # Posición flotante estabilizada para evitar saltos acumulativos por redondeo entre cuadros
     cursor_y_float = float(current_y)
     for p, step_h in zip(prepared_lines, step_heights):
-        # Escala estabilizada con posición flotante suavizada
         norm_y = min(max(cursor_y_float / HEIGHT, 0.0), 1.0)
         raw_scale = 1.0 - tilt * (1.0 - norm_y) * 0.55
-        # Cuantización suave de escala (pasos de 0.005) para evitar micro-temblores entre cuadros
         uniform_scale = max(round(raw_scale / 0.005) * 0.005, 0.55)
 
         if p["is_blank"]:
@@ -363,7 +388,6 @@ def render_clean_gif_frame(
             continue
 
         scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        # Umbral bajo (48) para preservar tildes, acentos y diéresis sin que se corten al escalar
         mask = scaled_l.point(lambda val: 255 if val > 48 else 0, mode="1")
 
         scaled_pad_x = int(round(p["pad_x"] * uniform_scale))
