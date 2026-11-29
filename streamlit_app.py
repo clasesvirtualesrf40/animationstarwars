@@ -84,14 +84,14 @@ ALIGN_OPTIONS = {
 
 with st.sidebar:
     st.header("Texto y color")
-    episode = st.text_input("Tema", "Escribe...")
-    title = st.text_input("Título", "NOMBR DE TU TÍTULO")
+    episode = st.text_input("Episodio", "EPISODE IV")
+    title = st.text_input("Título", "UNA NUEVA ESPERANZA")
     body = st.text_area(
         "Texto del crawl",
-        "Elige el texto a escribir\n\n"
-        "Escribe o pega el texto "
-        "evita que sea demasiado largo "
-        "modifica color del texto.\n\n"
+        "Es un período de guerra civil.\n\n"
+        "Las naves espaciales rebeldes han logrado "
+        "exportar animaciones con fondo transparente "
+        "para colocarlas sobre cualquier video.\n\n"
         "Ajusta el tamaño, el interlineado, la inclinación "
         "y los cuadros por segundo a tu gusto.",
         height=160,
@@ -342,13 +342,23 @@ def build_base_line_images(
 
 
 def _compute_starwars_scale(y_pos: float, tilt: float) -> float:
-    horizon_y = HEIGHT * 0.10
+    # Inclinación pronunciada cercana a un plano recostado (~100° respecto a la horizontal/fuga)
+    horizon_y = HEIGHT * 0.08
     span_y = max(HEIGHT - horizon_y, 1.0)
     depth_t = min(max((y_pos - horizon_y) / span_y, 0.0), 1.0)
-    perspective_curve = depth_t ** 1.65
-    min_scale = max(1.0 - tilt * 0.78, 0.22)
-    max_scale = 1.0 + tilt * 0.35
+    perspective_curve = depth_t ** 1.95
+    min_scale = max(1.0 - tilt * 0.92, 0.14)
+    max_scale = 1.0 + tilt * 0.55
     return min_scale + (max_scale - min_scale) * perspective_curve
+
+
+def _compute_vertical_foreshortening(y_pos: float, tilt: float) -> float:
+    # Compresión vertical uniforme y suave para acentuar el ángulo cercano a 100° sin deformación abrupta
+    horizon_y = HEIGHT * 0.08
+    span_y = max(HEIGHT - horizon_y, 1.0)
+    depth_t = min(max((y_pos - horizon_y) / span_y, 0.0), 1.0)
+    foreshorten = 1.0 - (tilt * 0.42) * (1.0 - (depth_t ** 1.4))
+    return max(foreshorten, 0.45)
 
 
 def render_clean_gif_frame(
@@ -373,19 +383,21 @@ def render_clean_gif_frame(
         base_heights[-1] if base_heights else 48.0,
     )
 
-    start_y = HEIGHT * 0.78
-    # Calcula la altura real acumulada de todas las líneas considerando su escala en perspectiva
+    start_y = HEIGHT * 0.80
+    # Calcula el recorrido total considerando el tamaño y la inclinación para que siempre llegue hasta la última línea
     sim_y = start_y
     total_perspective_h = 0.0
     for h in base_heights:
         sc = _compute_starwars_scale(sim_y, tilt)
-        step_px = h * sc
+        v_sc = _compute_vertical_foreshortening(sim_y, tilt)
+        step_px = h * sc * v_sc
         total_perspective_h += step_px
         sim_y += step_px
 
-    end_y = -(total_perspective_h + last_non_blank_h + 40.0)
+    end_y = -(total_perspective_h + last_non_blank_h * 1.5 + 50.0)
     total_travel = start_y - end_y
 
+    # Mantiene la velocidad uniforme a lo largo de todo el desplazamiento hasta completar la última línea
     paced_progress = min(max(progress * max(speed, 0.05), 0.0), 1.0) if progress < 1.0 else 1.0
     current_y = start_y - paced_progress * total_travel
 
@@ -394,30 +406,31 @@ def render_clean_gif_frame(
 
     cursor_y_float = float(current_y)
     for p, base_h in zip(prepared_lines, base_heights):
-        uniform_scale = _compute_starwars_scale(cursor_y_float, tilt)
-        step_h = base_h * uniform_scale
+        horiz_scale = _compute_starwars_scale(cursor_y_float, tilt)
+        vert_scale = horiz_scale * _compute_vertical_foreshortening(cursor_y_float, tilt)
+        step_h = base_h * vert_scale
 
         if p["is_blank"]:
             cursor_y_float += step_h
             continue
 
         src_img = p["img_l"]
-        exact_w = src_img.width * uniform_scale
-        exact_h = src_img.height * uniform_scale
+        exact_w = src_img.width * horiz_scale
+        exact_h = src_img.height * vert_scale
         new_w = max(int(round(exact_w)), 1)
         new_h = max(int(round(exact_h)), 1)
 
-        if cursor_y_float + new_h < -40 or cursor_y_float > HEIGHT + 40:
+        if cursor_y_float + new_h < -60 or cursor_y_float > HEIGHT + 60:
             cursor_y_float += step_h
             continue
 
         scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
         mask = scaled_l.point(lambda val: 255 if val > 85 else 0, mode="1")
 
-        scaled_pad_x = p["pad_x"] * uniform_scale
-        scaled_pad_y = p["pad_y"] * uniform_scale
-        scaled_text_w = p["tw"] * uniform_scale
-        scaled_block_w = fixed_block_w * uniform_scale
+        scaled_pad_x = p["pad_x"] * horiz_scale
+        scaled_pad_y = p["pad_y"] * vert_scale
+        scaled_text_w = p["tw"] * horiz_scale
+        scaled_block_w = fixed_block_w * horiz_scale
         scaled_block_left = fixed_center_x - (scaled_block_w * 0.5)
         scaled_block_right = scaled_block_left + scaled_block_w
 
