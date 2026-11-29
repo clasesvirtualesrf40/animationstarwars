@@ -130,23 +130,23 @@ with st.sidebar:
     frames_count = st.slider(
         "Cantidad de cuadros",
         min_value=20,
-        max_value=160,
-        value=80,
+        max_value=240,
+        value=120,
         step=2,
     )
     fps = st.slider(
         "Cuadros por segundo (FPS)",
         min_value=4,
         max_value=30,
-        value=12,
+        value=15,
         step=1,
         help="Menos FPS da un aspecto más lento o pausado; más FPS aumenta la fluidez.",
     )
     scroll_speed = st.slider(
         "Velocidad de desplazamiento",
         min_value=0.01,
-        max_value=1.80,
-        value=0.25,
+        max_value=1.50,
+        value=0.15,
         step=0.01,
         help="Controla qué tan lento o rápido avanza el texto en el recorrido.",
     )
@@ -367,15 +367,18 @@ def _compute_duration_ms(prepared_lines, spacing: int, tilt: float, speed: float
         for p in prepared_lines
     ]
     total_h = sum(base_heights)
-    volume_factor = (total_h / 240.0) + (non_blank_lines * 0.08) + (text_chars * 0.002)
+    volume_factor = (total_h / 180.0) + (non_blank_lines * 0.12) + (text_chars * 0.003)
     safe_speed = max(speed, 0.01)
-    # Factor de lentitud adicional cuando speed es menor a 0.5 para permitir movimientos bien pausados
-    slowdown_multiplier = (0.5 / safe_speed) ** 0.65 if safe_speed < 0.5 else (1.0 / safe_speed)
-    proportional_sec = min(max((1.5 + volume_factor * 1.4) * slowdown_multiplier, 1.0), 20.0)
+    # Desplazamiento mucho más pausado y gradual en velocidades bajas (hasta 30s máx.)
+    slowdown_multiplier = (0.35 / safe_speed) ** 0.85 if safe_speed < 0.35 else (0.35 / safe_speed)
+    proportional_sec = min(max((3.5 + volume_factor * 2.2) * slowdown_multiplier, 2.5), 30.0)
     total_ms = int(round(proportional_sec * 1000))
-    per_frame_ms = max(int(round(total_ms / max(frames_cnt, 1))), 10)
-    if per_frame_ms * max(frames_cnt, 1) > 20000:
-        per_frame_ms = max(20000 // max(frames_cnt, 1), 10)
+    # Respeta la suavidad usando el mayor tiempo entre el cálculo proporcional y el FPS elegido
+    fps_ms = max(int(round(1000 / max(fps_val, 1))), 20)
+    prop_frame_ms = max(int(round(total_ms / max(frames_cnt, 1))), 20)
+    per_frame_ms = max(prop_frame_ms, fps_ms)
+    if per_frame_ms * max(frames_cnt, 1) > 30000:
+        per_frame_ms = max(30000 // max(frames_cnt, 1), 20)
     return per_frame_ms
 
 
@@ -414,10 +417,10 @@ def render_clean_gif_frame(
     end_y = -(total_perspective_h + last_non_blank_h * 1.5 + 50.0)
     total_travel = start_y - end_y
 
-    # Suavizado suave de inicio y fin (smoothstep) con avance uniforme y lento cuando scroll_speed es bajo
+    # Interpolación suavizada (quintic ease-in-out ligero) mezclada con avance lineal para movimiento fluido y constante
     clamped_p = min(max(progress, 0.0), 1.0)
-    smooth_p = clamped_p * clamped_p * (3.0 - 2.0 * clamped_p)
-    blended_p = 0.75 * clamped_p + 0.25 * smooth_p
+    quintic_p = clamped_p * clamped_p * clamped_p * (clamped_p * (clamped_p * 6.0 - 15.0) + 10.0)
+    blended_p = 0.85 * clamped_p + 0.15 * quintic_p
     current_y = start_y - blended_p * total_travel
 
     fixed_center_x = WIDTH * 0.5
@@ -444,7 +447,6 @@ def render_clean_gif_frame(
             continue
 
         scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        # Umbral suave (68) para bordes limpios sin cortes en tildes ni "ñ" durante movimientos lentos
         mask = scaled_l.point(lambda val: 255 if val > 68 else 0, mode="1")
 
         scaled_pad_x = p["pad_x"] * horiz_scale
@@ -574,7 +576,7 @@ with col2:
         mime="image/gif",
         use_container_width=True,
     )
-    duracion_total = min((frames_count * frame_duration_ms) / 1000, 20.0)
+    duracion_total = min((frames_count * frame_duration_ms) / 1000, 30.0)
     st.caption(
         f"Tamaño: **{font_size_pt} pt** | Inclinación: **{int(tilt_strength * 100)}%** | "
         f"FPS: **{fps}** | Duración aprox.: **{duracion_total:.1f} s**"
