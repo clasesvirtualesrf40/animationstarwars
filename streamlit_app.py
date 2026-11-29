@@ -11,15 +11,17 @@ st.title("Galactic Crawl Studio (GIF Transparente)")
 st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, tildes reales y letras sin encogerse ni unirse.")
 
 FONT_OPTIONS = {
-    "Español Pro (Sans Bold)": {
+    "Español Pro (Noto Sans Bold)": {
         "paths": [
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "C:\\Windows\\Fonts\\arialbd.ttf",
-            "/tmp/DejaVuSans-Bold.ttf",
+            "/tmp/NotoSans-Bold.ttf",
         ],
-        "url": "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans-Bold.ttf",
-        "tmp_path": "/tmp/DejaVuSans-Bold.ttf",
+        "url": "https://github.com/google/fonts/raw/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
+        "fallback_url": "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans-Bold.ttf",
+        "tmp_path": "/tmp/NotoSans-Bold.ttf",
     },
     "Sans Bold": {
         "paths": [
@@ -174,22 +176,24 @@ def _font_supports_spanish_glyphs(font_path: str) -> bool:
 
 
 def resolve_font_file(family_key: str) -> str | None:
-    cfg = FONT_OPTIONS.get(family_key, FONT_OPTIONS["Español Pro (Sans Bold)"])
+    cfg = FONT_OPTIONS.get(family_key, FONT_OPTIONS["Español Pro (Noto Sans Bold)"])
     for p in cfg["paths"]:
         if p and os.path.isfile(p) and os.path.getsize(p) > 10000:
             if _font_supports_spanish_glyphs(p):
                 return p
 
     tmp_path = cfg.get("tmp_path")
-    url = cfg.get("url")
-    if tmp_path and url:
-        try:
-            if not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) < 10000:
-                urllib.request.urlretrieve(url, tmp_path)
-            if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 10000:
-                return tmp_path
-        except Exception:
-            pass
+    urls = [u for u in [cfg.get("url"), cfg.get("fallback_url")] if u]
+    for url in urls:
+        if tmp_path:
+            try:
+                if not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) < 10000:
+                    urllib.request.urlretrieve(url, tmp_path)
+                if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 10000:
+                    if _font_supports_spanish_glyphs(tmp_path):
+                        return tmp_path
+            except Exception:
+                pass
 
     for p in cfg["paths"]:
         if p and os.path.isfile(p) and os.path.getsize(p) > 10000:
@@ -376,13 +380,13 @@ def render_clean_gif_frame(
 
     start_y = HEIGHT * 0.78
     effective_block_h = _estimate_effective_height(step_heights, start_y, tilt)
+    # Garantiza que en progress = 1.0 la última línea salga por completo por encima del cuadro
     full_exit_y = -(effective_block_h + last_line_h + 60.0)
     total_travel = start_y - full_exit_y
 
-    paced_progress = (
-        min(max(progress * max(speed, 0.05), 0.0), 1.0)
-        if speed >= 1.0
-        else (min(max(progress * (0.55 + 0.45 * speed), 0.0), 1.0) if progress < 1.0 else 1.0)
+    # Permite que la velocidad acelere o desacelere el tramo, asegurando el recorrido completo al final
+    paced_progress = min(max(progress * max(speed, 0.05), 0.0), 1.0) if speed >= 1.0 else (
+        min(max(progress * (0.55 + 0.45 * speed), 0.0), 1.0) if progress < 1.0 else 1.0
     )
     current_y = start_y - paced_progress * total_travel
 
@@ -408,7 +412,7 @@ def render_clean_gif_frame(
             continue
 
         scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        mask = scaled_l.point(lambda val: 255 if val > 48 else 0).convert("1")
+        mask = scaled_l.point(lambda val: 255 if val > 48 else 0, mode="1")
 
         scaled_pad_x = p["pad_x"] * uniform_scale
         scaled_pad_y = p["pad_y"] * uniform_scale
@@ -417,6 +421,7 @@ def render_clean_gif_frame(
         scaled_block_left = fixed_center_x - (scaled_block_w * 0.5)
         scaled_block_right = scaled_block_left + scaled_block_w
 
+        # Posición horizontal exacta en flotante sin redondeos previos que causen tambaleo
         if align_mode == "left":
             exact_paste_x = scaled_block_left - scaled_pad_x
         elif align_mode == "right":
@@ -519,7 +524,7 @@ gif_bytes = build_transparent_gif()
 col1, col2 = st.columns([2, 1])
 with col1:
     st.subheader("Vista previa del GIF")
-    st.image(io.BytesIO(gif_bytes), caption="GIF generado con transparencia", use_container_width=True)
+    st.image(gif_bytes, caption="GIF generado con transparencia", use_container_width=True)
 
 with col2:
     st.subheader("Descargar")
