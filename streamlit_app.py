@@ -88,7 +88,7 @@ with st.sidebar:
     title = st.text_input("Título", "UNA NUEVA ESPERANZA")
     body = st.text_area(
         "Texto del crawl",
-        "Es un período de guerra civil.\n\n"
+        "Es un texto de prueba.\n\n"
         "Las naves espaciales rebeldes han logrado "
         "exportar animaciones con fondo transparente "
         "para colocarlas sobre cualquier video.\n\n"
@@ -342,7 +342,6 @@ def build_base_line_images(
 
 
 def _compute_starwars_scale(y_pos: float, tilt: float) -> float:
-    # Inclinación pronunciada cercana a un plano recostado (~100° respecto a la horizontal/fuga)
     horizon_y = HEIGHT * 0.08
     span_y = max(HEIGHT - horizon_y, 1.0)
     depth_t = min(max((y_pos - horizon_y) / span_y, 0.0), 1.0)
@@ -353,12 +352,31 @@ def _compute_starwars_scale(y_pos: float, tilt: float) -> float:
 
 
 def _compute_vertical_foreshortening(y_pos: float, tilt: float) -> float:
-    # Compresión vertical uniforme y suave para acentuar el ángulo cercano a 100° sin deformación abrupta
     horizon_y = HEIGHT * 0.08
     span_y = max(HEIGHT - horizon_y, 1.0)
     depth_t = min(max((y_pos - horizon_y) / span_y, 0.0), 1.0)
     foreshorten = 1.0 - (tilt * 0.42) * (1.0 - (depth_t ** 1.4))
     return max(foreshorten, 0.45)
+
+
+def _compute_duration_ms(prepared_lines, spacing: int, tilt: float, speed: float, frames_cnt: int, fps_val: int) -> int:
+    # Duración proporcional a la cantidad y tamaño del texto, con tope máximo de 20 segundos (20,000 ms)
+    text_chars = sum(len(p["img_l"].mode) if p["img_l"] else 0 for p in prepared_lines)
+    non_blank_lines = sum(1 for p in prepared_lines if not p["is_blank"])
+    base_heights = [
+        float(spacing if p["is_blank"] else max(p["base_h"], spacing))
+        for p in prepared_lines
+    ]
+    total_h = sum(base_heights)
+    volume_factor = (total_h / 240.0) + (non_blank_lines * 0.08) + (text_chars * 0.002)
+    safe_speed = max(speed, 0.05)
+    proportional_sec = min(max((1.5 + volume_factor * 1.4) / safe_speed, 1.0), 20.0)
+    total_ms = int(round(proportional_sec * 1000))
+    per_frame_ms = max(int(round(total_ms / max(frames_cnt, 1))), 10)
+    # Asegura que la duración total no supere los 20 segundos
+    if per_frame_ms * max(frames_cnt, 1) > 20000:
+        per_frame_ms = max(20000 // max(frames_cnt, 1), 10)
+    return per_frame_ms
 
 
 def render_clean_gif_frame(
@@ -384,7 +402,6 @@ def render_clean_gif_frame(
     )
 
     start_y = HEIGHT * 0.80
-    # Calcula el recorrido total considerando el tamaño y la inclinación para que siempre llegue hasta la última línea
     sim_y = start_y
     total_perspective_h = 0.0
     for h in base_heights:
@@ -397,9 +414,9 @@ def render_clean_gif_frame(
     end_y = -(total_perspective_h + last_non_blank_h * 1.5 + 50.0)
     total_travel = start_y - end_y
 
-    # Mantiene la velocidad uniforme a lo largo de todo el desplazamiento hasta completar la última línea
-    paced_progress = min(max(progress * max(speed, 0.05), 0.0), 1.0) if progress < 1.0 else 1.0
-    current_y = start_y - paced_progress * total_travel
+    # Velocidad lineal y constante durante todo el trayecto (sin acelerar al alejarse)
+    linear_progress = min(max(progress, 0.0), 1.0)
+    current_y = start_y - linear_progress * total_travel
 
     fixed_center_x = WIDTH * 0.5
     fixed_block_w = float(WIDTH * TEXT_BLOCK_RATIO)
@@ -450,7 +467,7 @@ def render_clean_gif_frame(
     return frame
 
 
-def build_transparent_gif() -> bytes:
+def build_transparent_gif() -> tuple[bytes, int]:
     ep_clean = clean_str(episode)
     ti_clean = clean_str(title)
     bd_clean = clean_str(body)
@@ -516,7 +533,14 @@ def build_transparent_gif() -> bytes:
         for i in range(frames_count)
     ]
 
-    duration_ms = max(int(1000 / fps), 10)
+    duration_ms = _compute_duration_ms(
+        prepared_lines=prepared_lines,
+        spacing=line_spacing,
+        tilt=tilt_strength,
+        speed=scroll_speed,
+        frames_cnt=frames_count,
+        fps_val=fps,
+    )
     out = io.BytesIO()
     frames[0].save(
         out,
@@ -528,10 +552,10 @@ def build_transparent_gif() -> bytes:
         transparency=0,
         disposal=2,
     )
-    return out.getvalue()
+    return out.getvalue(), duration_ms
 
 
-gif_bytes = build_transparent_gif()
+gif_bytes, frame_duration_ms = build_transparent_gif()
 
 col1, col2 = st.columns([2, 1])
 with col1:
@@ -547,7 +571,7 @@ with col2:
         mime="image/gif",
         use_container_width=True,
     )
-    duracion_total = (frames_count * (1000 / fps)) / 1000
+    duracion_total = min((frames_count * frame_duration_ms) / 1000, 20.0)
     st.caption(
         f"Tamaño: **{font_size_pt} pt** | Inclinación: **{int(tilt_strength * 100)}%** | "
         f"FPS: **{fps}** | Duración aprox.: **{duracion_total:.1f} s**"
