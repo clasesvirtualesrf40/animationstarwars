@@ -84,14 +84,14 @@ ALIGN_OPTIONS = {
 
 with st.sidebar:
     st.header("Texto y color")
-    episode = st.text_input("Episodio", "EPISODE IV")
-    title = st.text_input("Título", "UNA NUEVA ESPERANZA")
+    episode = st.text_input("Tema", "Escribe...")
+    title = st.text_input("Título", "NOMBR DE TU TÍTULO")
     body = st.text_area(
         "Texto del crawl",
-        "Es un período de guerra civil.\n\n"
-        "Las naves espaciales rebeldes han logrado "
-        "exportar animaciones con fondo transparente "
-        "para colocarlas sobre cualquier video.\n\n"
+        "Elige el texto a escribir\n\n"
+        "Escribe o pega el texto "
+        "evita que sea demasiado largo "
+        "modifica color del texto.\n\n"
         "Ajusta el tamaño, el interlineado, la inclinación "
         "y los cuadros por segundo a tu gusto.",
         height=160,
