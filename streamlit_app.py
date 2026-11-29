@@ -131,14 +131,14 @@ with st.sidebar:
         "Cantidad de cuadros",
         min_value=20,
         max_value=240,
-        value=140,
+        value=120,
         step=2,
     )
     fps = st.slider(
         "Cuadros por segundo (FPS)",
         min_value=4,
         max_value=30,
-        value=12,
+        value=15,
         step=1,
         help="Menos FPS da un aspecto más lento o pausado; más FPS aumenta la fluidez.",
     )
@@ -146,7 +146,7 @@ with st.sidebar:
         "Velocidad de desplazamiento",
         min_value=0.01,
         max_value=1.50,
-        value=0.06,
+        value=0.25,
         step=0.01,
         help="Controla qué tan lento o rápido avanza el texto en el recorrido.",
     )
@@ -360,13 +360,12 @@ def _compute_vertical_foreshortening(y_pos: float, tilt: float) -> float:
 
 
 def _compute_duration_ms(prepared_lines, spacing: int, tilt: float, speed: float, frames_cnt: int, fps_val: int) -> int:
-    # Hace que los cuadros duren lo suficiente para una lectura cómoda y pausada en velocidades bajas
+    # Movimiento fluido y natural guiado por FPS y scroll_speed sin quedar demasiado pausado
     safe_speed = max(speed, 0.01)
-    reading_factor = (0.20 / safe_speed) ** 1.15
-    base_frame_ms = max(int(round(1000 / max(fps_val, 1))), 50)
-    per_frame_ms = int(round(base_frame_ms * max(reading_factor, 0.5)))
-    # Tope de 300 ms por cuadro para que la animación sea lenta pero fluida y no supere ~45-60s
-    return max(min(per_frame_ms, 300), 40)
+    fps_ms = max(int(round(1000 / max(fps_val, 1))), 25)
+    speed_factor = min(max(0.25 / safe_speed, 0.5), 2.5)
+    per_frame_ms = int(round(fps_ms * speed_factor))
+    return max(min(per_frame_ms, 140), 25)
 
 
 def render_clean_gif_frame(
@@ -404,11 +403,9 @@ def render_clean_gif_frame(
     end_y = -(total_perspective_h + last_non_blank_h * 1.5 + 50.0)
     total_travel = start_y - end_y
 
-    # Escala el avance del texto según scroll_speed para que valores bajos avancen poco a poco
+    # Desplazamiento fluido y continuo a lo largo de toda la animación
     clamped_p = min(max(progress, 0.0), 1.0)
-    speed_gain = min(max(speed / 0.20, 0.05), 3.0)
-    effective_p = min(clamped_p * speed_gain, 1.0) if clamped_p < 1.0 else 1.0
-    current_y = start_y - effective_p * total_travel
+    current_y = start_y - clamped_p * total_travel
 
     fixed_center_x = WIDTH * 0.5
     fixed_block_w = float(WIDTH * TEXT_BLOCK_RATIO)
