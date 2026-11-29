@@ -120,8 +120,8 @@ with st.sidebar:
     tilt_strength = st.slider(
         "Inclinación en perspectiva",
         min_value=0.05,
-        max_value=0.75,
-        value=0.40,
+        max_value=0.90,
+        value=0.62,
         step=0.01,
         help="Controla qué tanto se estrecha el texto hacia el horizonte superior.",
     )
@@ -362,18 +362,22 @@ def render_clean_gif_frame(
     total_height = sum(step_heights)
     last_line_h = max(step_heights[-1], 40.0) if step_heights else 40.0
 
-    start_y = HEIGHT * 0.72
-    end_y = -(total_height + last_line_h + 45.0)
+    start_y = HEIGHT * 0.76
+    end_y = -(total_height + last_line_h + 50.0)
     current_y = start_y - (progress * speed) * (start_y - end_y)
 
-    fixed_center_x = WIDTH // 2
-    fixed_block_w = int(round(WIDTH * TEXT_BLOCK_RATIO))
+    fixed_center_x = WIDTH * 0.5
+    fixed_block_w = float(WIDTH * TEXT_BLOCK_RATIO)
 
+    # Posición flotante estabilizada para que el ascenso sea constante sin saltos entre líneas
     cursor_y_float = float(current_y)
     for p, step_h in zip(prepared_lines, step_heights):
         norm_y = min(max(cursor_y_float / HEIGHT, 0.0), 1.0)
-        raw_scale = 1.0 - tilt * (1.0 - norm_y) * 0.55
-        uniform_scale = max(round(raw_scale / 0.005) * 0.005, 0.55)
+        # Curva de perspectiva pronunciada estilo intro de Star Wars hacia la parte superior
+        perspective_factor = (1.0 - norm_y) ** 1.15
+        raw_scale = 1.08 - tilt * perspective_factor * 0.85
+        # Cuantización fina (0.002) para máxima estabilidad al subir
+        uniform_scale = max(round(raw_scale / 0.002) * 0.002, 0.32)
 
         if p["is_blank"]:
             cursor_y_float += step_h * uniform_scale
@@ -390,19 +394,19 @@ def render_clean_gif_frame(
         scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
         mask = scaled_l.point(lambda val: 255 if val > 48 else 0, mode="1")
 
-        scaled_pad_x = int(round(p["pad_x"] * uniform_scale))
-        scaled_pad_y = int(round(p["pad_y"] * uniform_scale))
-        scaled_text_w = int(round(p["tw"] * uniform_scale))
-        scaled_block_w = int(round(fixed_block_w * uniform_scale))
-        scaled_block_left = fixed_center_x - (scaled_block_w // 2)
+        scaled_pad_x = p["pad_x"] * uniform_scale
+        scaled_pad_y = p["pad_y"] * uniform_scale
+        scaled_text_w = p["tw"] * uniform_scale
+        scaled_block_w = fixed_block_w * uniform_scale
+        scaled_block_left = fixed_center_x - (scaled_block_w * 0.5)
         scaled_block_right = scaled_block_left + scaled_block_w
 
         if align_mode == "left":
-            paste_x = scaled_block_left - scaled_pad_x
+            paste_x = int(round(scaled_block_left - scaled_pad_x))
         elif align_mode == "right":
-            paste_x = scaled_block_right - scaled_text_w - scaled_pad_x
+            paste_x = int(round(scaled_block_right - scaled_text_w - scaled_pad_x))
         else:
-            paste_x = fixed_center_x - (new_w // 2)
+            paste_x = int(round(fixed_center_x - (new_w * 0.5)))
 
         paste_y = int(round(cursor_y_float - scaled_pad_y))
         frame.paste(1, (paste_x, paste_y), mask)
