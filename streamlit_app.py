@@ -156,7 +156,6 @@ TEXT_BLOCK_RATIO = 0.80
 
 
 def clean_str(val: str) -> str:
-    # Normaliza a NFC para unificar vocales con tilde/diéresis y ñ (á, é, í, ó, ú, ü, ñ)
     normalized = unicodedata.normalize("NFC", val or "")
     return unicodedata.normalize("NFC", normalized)
 
@@ -277,7 +276,7 @@ def build_base_line_images(
 ):
     fixed_block_w = int(round(WIDTH * TEXT_BLOCK_RATIO))
     pad_x = 22
-    pad_y = 32  # Margen superior e inferior ampliado para tildes, diéresis y ñ en cualquier tamaño
+    pad_y = 32
 
     prepared = []
     for item in lines_data:
@@ -342,6 +341,24 @@ def build_base_line_images(
     return prepared
 
 
+def _compute_scale_at_y(y_pos: float, tilt: float) -> float:
+    norm_y = min(max(y_pos / HEIGHT, 0.0), 1.0)
+    perspective_factor = (1.0 - norm_y) ** 1.15
+    raw_scale = 1.08 - tilt * perspective_factor * 0.85
+    return max(raw_scale, 0.32)
+
+
+def _estimate_effective_height(step_heights: list[float], start_y: float, tilt: float) -> float:
+    sim_y = start_y
+    accum_h = 0.0
+    for h in step_heights:
+        sc = _compute_scale_at_y(sim_y, tilt)
+        step_px = h * sc
+        accum_h += step_px
+        sim_y += step_px
+    return accum_h
+
+
 def render_clean_gif_frame(
     prepared_lines,
     progress: float,
@@ -359,162 +376,9 @@ def render_clean_gif_frame(
         float(spacing if p["is_blank"] else max(p["base_h"], spacing))
         for p in prepared_lines
     ]
-    total_height = sum(step_heights)
-    last_line_h = max(step_heights[-1], 40.0) if step_heights else 40.0
+    last_line_h = max(step_heights[-1], 48.0) if step_heights else 48.0
 
-    start_y = HEIGHT * 0.76
-    end_y = -(total_height + last_line_h + 50.0)
-    current_y = start_y - (progress * speed) * (start_y - end_y)
-
-    fixed_center_x = WIDTH * 0.5
-    fixed_block_w = float(WIDTH * TEXT_BLOCK_RATIO)
-
-    # Posición flotante estabilizada para que el ascenso sea constante sin saltos entre líneas
-    cursor_y_float = float(current_y)
-    for p, step_h in zip(prepared_lines, step_heights):
-        norm_y = min(max(cursor_y_float / HEIGHT, 0.0), 1.0)
-        # Curva de perspectiva pronunciada estilo intro de Star Wars hacia la parte superior
-        perspective_factor = (1.0 - norm_y) ** 1.15
-        raw_scale = 1.08 - tilt * perspective_factor * 0.85
-        # Cuantización fina (0.002) para máxima estabilidad al subir
-        uniform_scale = max(round(raw_scale / 0.002) * 0.002, 0.32)
-
-        if p["is_blank"]:
-            cursor_y_float += step_h * uniform_scale
-            continue
-
-        src_img = p["img_l"]
-        new_w = max(int(round(src_img.width * uniform_scale)), 1)
-        new_h = max(int(round(src_img.height * uniform_scale)), 1)
-
-        if cursor_y_float + new_h < 0 or cursor_y_float > HEIGHT:
-            cursor_y_float += step_h * uniform_scale
-            continue
-
-        scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        mask = scaled_l.point(lambda val: 255 if val > 48 else 0, mode="1")
-
-        scaled_pad_x = p["pad_x"] * uniform_scale
-        scaled_pad_y = p["pad_y"] * uniform_scale
-        scaled_text_w = p["tw"] * uniform_scale
-        scaled_block_w = fixed_block_w * uniform_scale
-        scaled_block_left = fixed_center_x - (scaled_block_w * 0.5)
-        scaled_block_right = scaled_block_left + scaled_block_w
-
-        if align_mode == "left":
-            paste_x = int(round(scaled_block_left - scaled_pad_x))
-        elif align_mode == "right":
-            paste_x = int(round(scaled_block_right - scaled_text_w - scaled_pad_x))
-        else:
-            paste_x = int(round(fixed_center_x - (new_w * 0.5)))
-
-        paste_y = int(round(cursor_y_float - scaled_pad_y))
-        frame.paste(1, (paste_x, paste_y), mask)
-
-        cursor_y_float += step_h * uniform_scale
-
-    return frame
-
-
-def build_transparent_gif() -> bytes:
-    ep_clean = clean_str(episode)
-    ti_clean = clean_str(title)
-    bd_clean = clean_str(body)
-
-    body_px = pt_to_canvas_px(font_size_pt)
-    header_px = pt_to_canvas_px(font_size_pt + 5)
-
-    font_header = get_font(header_px, font_family)
-    font_body = get_font(body_px, font_family)
-    rgb = hex_to_rgb(text_color)
-
-    probe = Image.new("L", (WIDTH, HEIGHT), 0)
-    probe_draw = ImageDraw.Draw(probe)
-
-    max_wrap_w = int(WIDTH * TEXT_BLOCK_RATIO)
-
-    raw_lines = []
-    if ep_clean.strip():
-        for ep_line, _ in wrap_lines(ep_clean.strip().upper(), font_header, max_wrap_w, probe_draw):
-            raw_lines.append((ep_line, header_px, text_height(probe_draw, ep_line, font_header), False))
-    if ti_clean.strip():
-        for ti_line, _ in wrap_lines(ti_clean.strip().upper(), font_header, max_wrap_w, probe_draw):
-            raw_lines.append((ti_line, header_px, text_height(probe_draw, ti_line, font_header), False))
-    if ep_clean.strip() or ti_clean.strip():
-        raw_lines.append(("", body_px, 1, False))
-
-    for wrapped_line, can_just in wrap_lines(bd_clean, font_body, max_wrap_w, probe_draw):
-        if not wrapped_line:
-            raw_lines.append(("", body_px, 1, False))
-        else:
-            raw_lines.append((wrapped_line, body_px, text_height(probe_draw, wrapped_line, font_body), can_just))
-
-    if not raw_lines:
-        raw_lines.append(("STAR WARS CRAWL", body_px, body_px, False))
-
-    lines_data = [
-        {
-            "text": t,
-            "fixed_px": px_sz,
-            "base_h": th + 8,
-            "can_justify": cj,
-        }
-        for (t, px_sz, th, cj) in raw_lines
-    ]
-
-    prepared_lines = build_base_line_images(
-        lines_data=lines_data,
-        family_key=font_family,
-        align_mode=alignment,
-        probe_draw=probe_draw,
-    )
-
-    frames = [
-        render_clean_gif_frame(
-            prepared_lines=prepared_lines,
-            progress=i / max(frames_count - 1, 1),
-            rgb_color=rgb,
-            tilt=tilt_strength,
-            speed=scroll_speed,
-            spacing=line_spacing,
-            align_mode=alignment,
-        )
-        for i in range(frames_count)
-    ]
-
-    duration_ms = max(int(1000 / fps), 10)
-    out = io.BytesIO()
-    frames[0].save(
-        out,
-        format="GIF",
-        save_all=True,
-        append_images=frames[1:],
-        duration=duration_ms,
-        loop=0,
-        transparency=0,
-        disposal=2,
-    )
-    return out.getvalue()
-
-
-gif_bytes = build_transparent_gif()
-
-col1, col2 = st.columns([2, 1])
-with col1:
-    st.subheader("Vista previa del GIF")
-    st.image(gif_bytes, caption="GIF generado con transparencia", use_container_width=True)
-
-with col2:
-    st.subheader("Descargar")
-    st.download_button(
-        label="Descargar GIF transparente",
-        data=gif_bytes,
-        file_name="starwars_crawl_transparente.gif",
-        mime="image/gif",
-        use_container_width=True,
-    )
-    duracion_total = (frames_count * (1000 / fps)) / 1000
-    st.caption(
-        f"Tamaño: **{font_size_pt} pt** | Inclinación: **{int(tilt_strength * 100)}%** | "
-        f"FPS: **{fps}** | Duración aprox.: **{duracion_total:.1f} s**"
-    )
+    start_y = HEIGHT * 0.78
+    effective_block_h = _estimate_effective_height(step_heights, start_y, tilt)
+    # Garantiza que en progress = 1.0 la última línea salga por completo por encima del cuadro
+    full_exit
