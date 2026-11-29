@@ -157,7 +157,6 @@ def resolve_font_file(family_key: str) -> str | None:
         if p and os.path.isfile(p) and os.path.getsize(p) > 10000:
             return p
 
-    # Respaldo: descargar la fuente TrueType si no existe localmente
     tmp_path = cfg.get("tmp_path")
     url = cfg.get("url")
     if tmp_path and url:
@@ -242,13 +241,9 @@ def build_base_line_images(
     align_mode: str,
     probe_draw: ImageDraw.ImageDraw,
 ):
-    """
-    Pre-renderiza cada línea a su tamaño fijo y espaciado real una sola vez
-    para que las letras nunca cambien de separación ni se encojan de forma irregular.
-    """
     fixed_block_w = int(round(WIDTH * TEXT_BLOCK_RATIO))
-    pad_x = 16
-    pad_y = 18
+    pad_x = 18
+    pad_y = 26  # Espacio extra arriba y abajo para tildes y diéresis sin recortes
 
     prepared = []
     for item in lines_data:
@@ -264,6 +259,8 @@ def build_base_line_images(
                 "img_l": None,
                 "tw": 0,
                 "th": 0,
+                "pad_x": pad_x,
+                "pad_y": pad_y,
                 "block_w": fixed_block_w,
             })
             continue
@@ -303,6 +300,8 @@ def build_base_line_images(
             "img_l": img_l,
             "tw": rendered_w,
             "th": th,
+            "pad_x": pad_x,
+            "pad_y": pad_y,
             "block_w": fixed_block_w,
         })
 
@@ -322,12 +321,16 @@ def render_clean_gif_frame(
     palette = [0, 0, 0] + list(rgb_color) + [0] * (256 * 3 - 6)
     frame.putpalette(palette)
 
-    total_height = sum(
+    step_heights = [
         (spacing if p["is_blank"] else max(p["base_h"], spacing))
         for p in prepared_lines
-    )
+    ]
+    total_height = sum(step_heights)
+    last_line_h = max(step_heights[-1], 40) if step_heights else 40
+
     start_y = HEIGHT * 0.72
-    end_y = -max(total_height, 80) - 20
+    # Recorrido completo hasta que la última línea salga totalmente por la parte superior
+    end_y = -(total_height + last_line_h + 45)
     current_y = start_y - (progress * speed) * (start_y - end_y)
 
     fixed_center_x = WIDTH // 2
@@ -336,40 +339,41 @@ def render_clean_gif_frame(
     fixed_block_right = fixed_block_left + fixed_block_w
 
     cursor_y = current_y
-    for p in prepared_lines:
-        step_h = spacing if p["is_blank"] else max(p["base_h"], spacing)
+    for p, step_h in zip(prepared_lines, step_heights):
         if p["is_blank"]:
             cursor_y += step_h
             continue
 
-        if cursor_y < 10 or cursor_y > HEIGHT - 10:
-            cursor_y += step_h
-            continue
-
         norm_y = min(max(cursor_y / HEIGHT, 0.0), 1.0)
-        # Escala uniforme suave: evita que las letras se compriman o se unan
         uniform_scale = max(1.0 - tilt * (1.0 - norm_y) * 0.55, 0.55)
 
         src_img = p["img_l"]
         new_w = max(int(round(src_img.width * uniform_scale)), 1)
         new_h = max(int(round(src_img.height * uniform_scale)), 1)
 
-        scaled_l = src_img.resize((new_w, new_h), Image.Resampling.BILINEAR)
-        mask = scaled_l.point(lambda val: 255 if val > 95 else 0, mode="1")
+        if cursor_y + new_h < 0 or cursor_y > HEIGHT:
+            cursor_y += step_h * uniform_scale
+            continue
 
+        scaled_l = src_img.resize((new_w, new_h), Image.Resampling.BILINEAR)
+        # Umbral sensible para conservar los acentos y tildes con claridad
+        mask = scaled_l.point(lambda val: 255 if val > 75 else 0, mode="1")
+
+        scaled_pad_x = int(round(p["pad_x"] * uniform_scale))
+        scaled_pad_y = int(round(p["pad_y"] * uniform_scale))
         scaled_text_w = int(round(p["tw"] * uniform_scale))
         scaled_block_w = int(round(fixed_block_w * uniform_scale))
         scaled_block_left = fixed_center_x - (scaled_block_w // 2)
         scaled_block_right = scaled_block_left + scaled_block_w
 
         if align_mode == "left":
-            paste_x = scaled_block_left - 16
+            paste_x = scaled_block_left - scaled_pad_x
         elif align_mode == "right":
-            paste_x = scaled_block_right - scaled_text_w - 16
+            paste_x = scaled_block_right - scaled_text_w - scaled_pad_x
         else:
             paste_x = fixed_center_x - (new_w // 2)
 
-        paste_y = int(round(cursor_y))
+        paste_y = int(round(cursor_y - scaled_pad_y))
         frame.paste(1, (paste_x, paste_y), mask)
 
         cursor_y += step_h * uniform_scale
