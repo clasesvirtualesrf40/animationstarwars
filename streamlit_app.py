@@ -144,7 +144,10 @@ TEXT_BLOCK_RATIO = 0.80
 
 
 def clean_str(val: str) -> str:
-    return unicodedata.normalize("NFC", val or "")
+    # Normaliza a NFC para unificar vocales con tilde/diéresis (á, é, í, ó, ú, ü)
+    normalized = unicodedata.normalize("NFC", val or "")
+    # Asegura que secuencias combinadas sueltas queden compuestas cuando exista forma NFC
+    return unicodedata.normalize("NFC", normalized)
 
 
 def pt_to_canvas_px(pt_value: float) -> int:
@@ -197,6 +200,7 @@ def hex_to_rgb(hex_color: str):
 
 
 def text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> int:
+    text = clean_str(text)
     if not text:
         return 0
     bbox = draw.textbbox((0, 0), text, font=font, anchor="lt")
@@ -204,6 +208,7 @@ def text_width(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) 
 
 
 def text_height(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> int:
+    text = clean_str(text)
     if not text:
         return 1
     bbox = draw.textbbox((0, 0), text, font=font, anchor="lt")
@@ -217,18 +222,18 @@ def wrap_lines(text: str, font: ImageFont.ImageFont, max_width: int, draw: Image
         if not paragraph.strip():
             wrapped.append(("", False))
             continue
-        words = [w for w in paragraph.split(" ") if w]
+        words = [clean_str(w) for w in paragraph.split(" ") if w]
         current = ""
         para_lines = []
         for word in words:
-            candidate = f"{current} {word}".strip()
+            candidate = clean_str(f"{current} {word}".strip())
             if text_width(draw, candidate, font) <= max_width or not current:
                 current = candidate
             else:
-                para_lines.append(current)
+                para_lines.append(clean_str(current))
                 current = word
         if current:
-            para_lines.append(current)
+            para_lines.append(clean_str(current))
         for idx, line in enumerate(para_lines):
             is_last = idx == len(para_lines) - 1
             wrapped.append((line, not is_last))
@@ -242,8 +247,8 @@ def build_base_line_images(
     probe_draw: ImageDraw.ImageDraw,
 ):
     fixed_block_w = int(round(WIDTH * TEXT_BLOCK_RATIO))
-    pad_x = 18
-    pad_y = 26  # Espacio extra arriba y abajo para tildes y diéresis sin recortes
+    pad_x = 22
+    pad_y = 32  # Margen superior e inferior ampliado para tildes y diéresis en cualquier tamaño
 
     prepared = []
     for item in lines_data:
@@ -269,7 +274,7 @@ def build_base_line_images(
         th = text_height(probe_draw, text, font)
 
         if align_mode == "justify" and can_justify:
-            words = [w for w in text.split(" ") if w]
+            words = [clean_str(w) for w in text.split(" ") if w]
             img_l = Image.new("L", (fixed_block_w + pad_x * 2, th + pad_y * 2), 0)
             draw_l = ImageDraw.Draw(img_l)
             if len(words) <= 1:
@@ -322,42 +327,44 @@ def render_clean_gif_frame(
     frame.putpalette(palette)
 
     step_heights = [
-        (spacing if p["is_blank"] else max(p["base_h"], spacing))
+        float(spacing if p["is_blank"] else max(p["base_h"], spacing))
         for p in prepared_lines
     ]
     total_height = sum(step_heights)
-    last_line_h = max(step_heights[-1], 40) if step_heights else 40
+    last_line_h = max(step_heights[-1], 40.0) if step_heights else 40.0
 
     start_y = HEIGHT * 0.72
     # Recorrido completo hasta que la última línea salga totalmente por la parte superior
-    end_y = -(total_height + last_line_h + 45)
+    end_y = -(total_height + last_line_h + 45.0)
     current_y = start_y - (progress * speed) * (start_y - end_y)
 
     fixed_center_x = WIDTH // 2
     fixed_block_w = int(round(WIDTH * TEXT_BLOCK_RATIO))
-    fixed_block_left = fixed_center_x - (fixed_block_w // 2)
-    fixed_block_right = fixed_block_left + fixed_block_w
 
-    cursor_y = current_y
+    # Posición flotante estabilizada para evitar saltos acumulativos por redondeo entre cuadros
+    cursor_y_float = float(current_y)
     for p, step_h in zip(prepared_lines, step_heights):
-        if p["is_blank"]:
-            cursor_y += step_h
-            continue
+        # Escala estabilizada con posición flotante suavizada
+        norm_y = min(max(cursor_y_float / HEIGHT, 0.0), 1.0)
+        raw_scale = 1.0 - tilt * (1.0 - norm_y) * 0.55
+        # Cuantización suave de escala (pasos de 0.005) para evitar micro-temblores entre cuadros
+        uniform_scale = max(round(raw_scale / 0.005) * 0.005, 0.55)
 
-        norm_y = min(max(cursor_y / HEIGHT, 0.0), 1.0)
-        uniform_scale = max(1.0 - tilt * (1.0 - norm_y) * 0.55, 0.55)
+        if p["is_blank"]:
+            cursor_y_float += step_h * uniform_scale
+            continue
 
         src_img = p["img_l"]
         new_w = max(int(round(src_img.width * uniform_scale)), 1)
         new_h = max(int(round(src_img.height * uniform_scale)), 1)
 
-        if cursor_y + new_h < 0 or cursor_y > HEIGHT:
-            cursor_y += step_h * uniform_scale
+        if cursor_y_float + new_h < 0 or cursor_y_float > HEIGHT:
+            cursor_y_float += step_h * uniform_scale
             continue
 
-        scaled_l = src_img.resize((new_w, new_h), Image.Resampling.BILINEAR)
-        # Umbral sensible para conservar los acentos y tildes con claridad
-        mask = scaled_l.point(lambda val: 255 if val > 75 else 0, mode="1")
+        scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        # Umbral bajo (48) para preservar tildes, acentos y diéresis sin que se corten al escalar
+        mask = scaled_l.point(lambda val: 255 if val > 48 else 0, mode="1")
 
         scaled_pad_x = int(round(p["pad_x"] * uniform_scale))
         scaled_pad_y = int(round(p["pad_y"] * uniform_scale))
@@ -373,10 +380,10 @@ def render_clean_gif_frame(
         else:
             paste_x = fixed_center_x - (new_w // 2)
 
-        paste_y = int(round(cursor_y - scaled_pad_y))
+        paste_y = int(round(cursor_y_float - scaled_pad_y))
         frame.paste(1, (paste_x, paste_y), mask)
 
-        cursor_y += step_h * uniform_scale
+        cursor_y_float += step_h * uniform_scale
 
     return frame
 
