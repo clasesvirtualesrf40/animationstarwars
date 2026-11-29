@@ -342,11 +342,9 @@ def build_base_line_images(
 
 
 def _compute_starwars_scale(y_pos: float, tilt: float) -> float:
-    # Perspectiva clásica de Star Wars: mayor tamaño abajo y estrechamiento progresivo hacia el horizonte superior
     horizon_y = HEIGHT * 0.10
     span_y = max(HEIGHT - horizon_y, 1.0)
     depth_t = min(max((y_pos - horizon_y) / span_y, 0.0), 1.0)
-    # Curva cúbica suave para simular profundidad real hacia el punto de fuga superior
     perspective_curve = depth_t ** 1.65
     min_scale = max(1.0 - tilt * 0.78, 0.22)
     max_scale = 1.0 + tilt * 0.35
@@ -370,11 +368,22 @@ def render_clean_gif_frame(
         float(spacing if p["is_blank"] else max(p["base_h"], spacing))
         for p in prepared_lines
     ]
-    total_base_h = sum(base_heights)
-    last_line_h = base_heights[-1] if base_heights else 48.0
+    last_non_blank_h = next(
+        (h for p, h in reversed(list(zip(prepared_lines, base_heights))) if not p["is_blank"]),
+        base_heights[-1] if base_heights else 48.0,
+    )
 
     start_y = HEIGHT * 0.78
-    end_y = -(total_base_h + last_line_h)
+    # Calcula la altura real acumulada de todas las líneas considerando su escala en perspectiva
+    sim_y = start_y
+    total_perspective_h = 0.0
+    for h in base_heights:
+        sc = _compute_starwars_scale(sim_y, tilt)
+        step_px = h * sc
+        total_perspective_h += step_px
+        sim_y += step_px
+
+    end_y = -(total_perspective_h + last_non_blank_h + 40.0)
     total_travel = start_y - end_y
 
     paced_progress = min(max(progress * max(speed, 0.05), 0.0), 1.0) if progress < 1.0 else 1.0
