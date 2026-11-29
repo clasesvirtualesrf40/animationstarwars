@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw, ImageFont
 st.set_page_config(page_title="Star Wars Crawl Studio", layout="wide")
 
 st.title("Galactic Crawl Studio (GIF Transparente)")
-st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, tamaño visible y salto de línea automático.")
+st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, perspectiva 3D real, estructura uniforme y texto nítido.")
 
 FONT_OPTIONS = {
     "Sans Bold (DejaVu)": [
@@ -53,7 +53,7 @@ with st.sidebar:
         "Las naves espaciales rebeldes han logrado "
         "exportar animaciones con fondo transparente "
         "para colocarlas sobre cualquier video.\n\n"
-        "Ajusta el tamaño, el interlineado, la velocidad "
+        "Ajusta el tamaño, el interlineado, la inclinación "
         "y los cuadros por segundo a tu gusto.",
         height=160,
     )
@@ -66,24 +66,25 @@ with st.sidebar:
 
     font_size_pt = st.slider(
         "Tamaño del texto (pt)",
-        min_value=12,
+        min_value=14,
         max_value=54,
-        value=24,
+        value=26,
         step=1,
     )
     line_spacing = st.slider(
         "Separación entre líneas (px)",
         min_value=16,
         max_value=80,
-        value=36,
+        value=38,
         step=1,
     )
     tilt_strength = st.slider(
         "Inclinación en perspectiva",
-        min_value=0.10,
-        max_value=0.55,
-        value=0.30,
+        min_value=0.05,
+        max_value=0.75,
+        value=0.45,
         step=0.01,
+        help="Controla qué tanto se inclina el texto hacia el horizonte superior.",
     )
 
     st.header("Cuadros, FPS y velocidad")
@@ -106,17 +107,17 @@ with st.sidebar:
         "Velocidad de desplazamiento",
         min_value=0.25,
         max_value=1.80,
-        value=0.70,
+        value=0.75,
         step=0.05,
         help="Controla qué tan rápido avanza el texto en el recorrido.",
     )
 
 WIDTH, HEIGHT = 960, 540
 TEXT_BLOCK_RATIO = 0.84
+SUPERSAMPLE = 2  # Renderizado 2x para máxima nitidez antes de proyectar
 
 
 def pt_to_canvas_px(pt_value: float) -> int:
-    # Escala visible y proporcional en el lienzo de 960x540
     return max(int(round(pt_value * 1.6)), 14)
 
 
@@ -184,218 +185,24 @@ def wrap_lines(text: str, font: ImageFont.ImageFont, max_width: int, draw: Image
     return wrapped
 
 
-def render_line_at_size(
-    text: str,
-    size_px: int,
-    family_key: str,
-    target_box_w: int,
-    can_justify: bool,
-    align_mode: str,
-    probe_draw: ImageDraw.ImageDraw,
-) -> Image.Image:
-    font = get_font(max(size_px, 14), family_key)
-    bbox = probe_draw.textbbox((0, 0), text, font=font)
-    tw = max(bbox[2] - bbox[0], 1)
-    th = max(bbox[3] - bbox[1], 1)
+def find_perspective_coeffs(source_coords, target_coords):
+    """Calcula los 8 coeficientes de transformación perspectiva para PIL."""
+    matrix = []
+    for s, t in zip(source_coords, target_coords):
+        matrix.append([t[0], t[1], 1, 0, 0, 0, -s[0] * t[0], -s[0] * t[1]])
+        matrix.append([0, 0, 0, t[0], t[1], 1, -s[1] * t[0], -s[1] * t[1]])
 
-    if align_mode == "justify" and can_justify and target_box_w > 0:
-        words = text.split()
-        temp_img = Image.new("L", (target_box_w + 16, th + 16), 0)
-        temp_draw = ImageDraw.Draw(temp_img)
-
-        if len(words) <= 1:
-            temp_draw.text((8, 8), text, font=font, fill=255)
-        else:
-            word_widths = []
-            for w in words:
-                b = probe_draw.textbbox((0, 0), w, font=font)
-                word_widths.append(max(b[2] - b[0], 1))
-            total_words_w = sum(word_widths)
-            if total_words_w >= target_box_w:
-                temp_draw.text((8, 8), text, font=font, fill=255)
-            else:
-                gap = (target_box_w - total_words_w) / (len(words) - 1)
-                cursor_x = 8.0
-                for w, ww in zip(words, word_widths):
-                    temp_draw.text((int(round(cursor_x)), 8), w, font=font, fill=255)
-                    cursor_x += ww + gap
-    else:
-        temp_img = Image.new("L", (tw + 16, th + 16), 0)
-        temp_draw = ImageDraw.Draw(temp_img)
-        temp_draw.text((8, 8), text, font=font, fill=255)
-
-    return temp_img.point(lambda p: 255 if p > 95 else 0, mode="1")
-
-
-def render_clean_gif_frame(
-    lines_data,
-    progress: float,
-    rgb_color: tuple,
-    tilt: float,
-    speed: float,
-    spacing: int,
-    align_mode: str,
-    family_key: str,
-    probe_draw: ImageDraw.ImageDraw,
-) -> Image.Image:
-    frame = Image.new("P", (WIDTH, HEIGHT), 0)
-    palette = [0, 0, 0] + list(rgb_color) + [0] * (256 * 3 - 6)
-    frame.putpalette(palette)
-
-    total_height = sum(
-        (spacing if not item["text"] else max(item["base_h"], spacing))
-        for item in lines_data
-    )
-    start_y = HEIGHT * 0.92
-    end_y = -total_height - 30
-    current_y = start_y - (progress * speed) * (start_y - end_y)
-
-    cursor_y = current_y
-    for item in lines_data:
-        text = item["text"]
-        fixed_px = item["fixed_px"]
-        base_h = item["base_h"]
-        can_justify = item["can_justify"]
-        step_h = spacing if not text else max(base_h, spacing)
-
-        if not text:
-            cursor_y += step_h
+    # Resolución Gauss-Jordan sin dependencias externas
+    n = 8
+    aug = [row[:] + [val] for row, val in zip(matrix, [c for pt in source_coords for c in pt])]
+    for i in range(n):
+        pivot = i
+        for r in range(i + 1, n):
+            if abs(aug[r][i]) > abs(aug[pivot][i]):
+                pivot = r
+        aug[i], aug[pivot] = aug[pivot], aug[i]
+        div = aug[i][i]
+        if abs(div) < 1e-12:
             continue
-
-        if cursor_y < HEIGHT * 0.08 or cursor_y > HEIGHT + 20:
-            cursor_y += step_h
-            continue
-
-        norm_y = min(max(cursor_y / HEIGHT, 0.0), 1.0)
-        perspective_width_factor = max((1.0 - tilt) + tilt * (norm_y ** 1.1), 0.55)
-        block_w = int(round((WIDTH * TEXT_BLOCK_RATIO) * perspective_width_factor))
-
-        # Si el texto en su tamaño fijo supera el ancho del bloque actual, baja a la siguiente línea
-        font_curr = get_font(max(fixed_px, 14), family_key)
-        sub_lines = wrap_lines(text, font_curr, block_w, probe_draw)
-
-        for idx_sub, (sub_text, sub_can_just) in enumerate(sub_lines):
-            if not sub_text:
-                continue
-            mask = render_line_at_size(
-                text=sub_text,
-                size_px=fixed_px,
-                family_key=family_key,
-                target_box_w=block_w,
-                can_justify=(can_justify and sub_can_just),
-                align_mode=align_mode,
-                probe_draw=probe_draw,
-            )
-
-            target_w, _ = mask.size
-            block_left = (WIDTH - block_w) // 2
-            block_right = block_left + block_w
-
-            if align_mode == "left":
-                paste_x = block_left
-            elif align_mode == "right":
-                paste_x = block_right - target_w
-            else:
-                paste_x = (WIDTH - target_w) // 2
-
-            paste_y = int(round(cursor_y + idx_sub * step_h))
-            frame.paste(1, (paste_x, paste_y), mask)
-
-        cursor_y += step_h * max(len([s for s, _ in sub_lines if s]), 1)
-
-    return frame
-
-
-def build_transparent_gif() -> bytes:
-    body_px = pt_to_canvas_px(font_size_pt)
-    header_px = pt_to_canvas_px(font_size_pt + 5)
-
-    font_header = get_font(header_px, font_family)
-    font_body = get_font(body_px, font_family)
-    rgb = hex_to_rgb(text_color)
-
-    probe = Image.new("L", (WIDTH, HEIGHT), 0)
-    probe_draw = ImageDraw.Draw(probe)
-
-    max_wrap_w = int(WIDTH * TEXT_BLOCK_RATIO)
-
-    raw_lines = []
-    if episode.strip():
-        for ep_line, _ in wrap_lines(episode.strip().upper(), font_header, max_wrap_w, probe_draw):
-            bbox = probe_draw.textbbox((0, 0), ep_line, font=font_header)
-            raw_lines.append((ep_line, header_px, max(bbox[3] - bbox[1], 1), False))
-    if title.strip():
-        for ti_line, _ in wrap_lines(title.strip().upper(), font_header, max_wrap_w, probe_draw):
-            bbox = probe_draw.textbbox((0, 0), ti_line, font=font_header)
-            raw_lines.append((ti_line, header_px, max(bbox[3] - bbox[1], 1), False))
-    if episode.strip() or title.strip():
-        raw_lines.append(("", body_px, 1, False))
-
-    for wrapped_line, can_just in wrap_lines(body, font_body, max_wrap_w, probe_draw):
-        if not wrapped_line:
-            raw_lines.append(("", body_px, 1, False))
-        else:
-            bbox = probe_draw.textbbox((0, 0), wrapped_line, font=font_body)
-            raw_lines.append((wrapped_line, body_px, max(bbox[3] - bbox[1], 1), can_just))
-
-    lines_data = [
-        {
-            "text": t,
-            "fixed_px": px_sz,
-            "base_h": th + 4,
-            "can_justify": cj,
-        }
-        for (t, px_sz, th, cj) in raw_lines
-    ]
-
-    frames = [
-        render_clean_gif_frame(
-            lines_data=lines_data,
-            progress=i / max(frames_count - 1, 1),
-            rgb_color=rgb,
-            tilt=tilt_strength,
-            speed=scroll_speed,
-            spacing=line_spacing,
-            align_mode=alignment,
-            family_key=font_family,
-            probe_draw=probe_draw,
-        )
-        for i in range(frames_count)
-    ]
-
-    duration_ms = max(int(1000 / fps), 10)
-    out = io.BytesIO()
-    frames[0].save(
-        out,
-        format="GIF",
-        save_all=True,
-        append_images=frames[1:],
-        duration=duration_ms,
-        loop=0,
-        transparency=0,
-        disposal=2,
-    )
-    return out.getvalue()
-
-
-gif_bytes = build_transparent_gif()
-
-col1, col2 = st.columns([2, 1])
-with col1:
-    st.subheader("Vista previa del GIF")
-    st.image(gif_bytes, caption="GIF generado con transparencia", use_container_width=True)
-
-with col2:
-    st.subheader("Descargar")
-    st.download_button(
-        label="Descargar GIF transparente",
-        data=gif_bytes,
-        file_name="starwars_crawl_transparente.gif",
-        mime="image/gif",
-        use_container_width=True,
-    )
-    duracion_total = (frames_count * (1000 / fps)) / 1000
-    st.caption(
-        f"Tamaño: **{font_size_pt} pt** ({pt_to_canvas_px(font_size_pt)} px) | "
-        f"FPS: **{fps}** | Duración aprox.: **{duracion_total:.1f} s**"
-    )
+        for c in range(i, n + 1):
+            aug[i]
