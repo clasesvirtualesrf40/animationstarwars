@@ -1,12 +1,13 @@
 import io
 import os
+import unicodedata
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
 st.set_page_config(page_title="Star Wars Crawl Studio", layout="wide")
 
 st.title("Galactic Crawl Studio (GIF Transparente)")
-st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, perspectiva 3D y texto visible.")
+st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, tildes correctas y eje horizontal fijo.")
 
 FONT_OPTIONS = {
     "Sans Bold (DejaVu)": [
@@ -46,7 +47,7 @@ ALIGN_OPTIONS = {
 with st.sidebar:
     st.header("Texto y color")
     episode = st.text_input("Episodio", "EPISODE IV")
-    title = st.text_input("Título", "A NEW TRANSPARENT HOPE")
+    title = st.text_input("Título", "UNA NUEVA ESPERANZA")
     body = st.text_area(
         "Texto del crawl",
         "Es un período de guerra civil.\n\n"
@@ -113,7 +114,11 @@ with st.sidebar:
     )
 
 WIDTH, HEIGHT = 960, 540
-TEXT_BLOCK_RATIO = 0.82
+TEXT_BLOCK_RATIO = 0.80
+
+
+def clean_str(val: str) -> str:
+    return unicodedata.normalize("NFC", val or "")
 
 
 def pt_to_canvas_px(pt_value: float) -> int:
@@ -134,6 +139,11 @@ def find_system_font_paths(family_key: str):
                             paths.append(os.path.join(dirpath, fname))
                         elif "sans" in family_key.lower() and "sans" in low:
                             paths.append(os.path.join(dirpath, fname))
+    # Respaldo universal con soporte de tildes
+    paths.extend([
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "DejaVuSans.ttf",
+    ])
     return paths
 
 
@@ -141,7 +151,12 @@ def find_system_font_paths(family_key: str):
 def get_font(size_px: int, family_key: str):
     for font_name in find_system_font_paths(family_key):
         try:
-            return ImageFont.truetype(font_name, size_px)
+            return ImageFont.truetype(font_name, size_px, encoding="unic")
+        except TypeError:
+            try:
+                return ImageFont.truetype(font_name, size_px)
+            except OSError:
+                continue
         except OSError:
             continue
     try:
@@ -160,17 +175,20 @@ def hex_to_rgb(hex_color: str):
 
 
 def wrap_lines(text: str, font: ImageFont.ImageFont, max_width: int, draw: ImageDraw.ImageDraw):
+    text = clean_str(text)
     wrapped = []
     for paragraph in text.splitlines():
         if not paragraph.strip():
             wrapped.append(("", False))
             continue
-        words = paragraph.split()
+        words = paragraph.split(" ")
         current = ""
         para_lines = []
         for word in words:
+            if not word:
+                continue
             candidate = f"{current} {word}".strip()
-            bbox = draw.textbbox((0, 0), candidate, font=font)
+            bbox = draw.textbbox((0, 0), candidate, font=font, anchor="lt")
             if (bbox[2] - bbox[0]) <= max_width or not current:
                 current = candidate
             else:
@@ -182,6 +200,53 @@ def wrap_lines(text: str, font: ImageFont.ImageFont, max_width: int, draw: Image
             is_last = idx == len(para_lines) - 1
             wrapped.append((line, not is_last))
     return wrapped
+
+
+def render_line_at_size(
+    text: str,
+    size_px: int,
+    family_key: str,
+    target_box_w: int,
+    can_justify: bool,
+    align_mode: str,
+    probe_draw: ImageDraw.ImageDraw,
+) -> Image.Image:
+    text = clean_str(text)
+    font = get_font(max(size_px, 14), family_key)
+    bbox = probe_draw.textbbox((0, 0), text, font=font, anchor="lt")
+    tw = max(bbox[2] - bbox[0], 1)
+    th = max(bbox[3] - bbox[1], 1)
+
+    pad_x = 12
+    pad_y = 14
+
+    if align_mode == "justify" and can_justify and target_box_w > 0:
+        words = [w for w in text.split(" ") if w]
+        temp_img = Image.new("L", (target_box_w + pad_x * 2, th + pad_y * 2), 0)
+        temp_draw = ImageDraw.Draw(temp_img)
+
+        if len(words) <= 1:
+            temp_draw.text((pad_x, pad_y), text, font=font, fill=255, anchor="lt")
+        else:
+            word_widths = []
+            for w in words:
+                b = probe_draw.textbbox((0, 0), w, font=font, anchor="lt")
+                word_widths.append(max(b[2] - b[0], 1))
+            total_words_w = sum(word_widths)
+            if total_words_w >= target_box_w:
+                temp_draw.text((pad_x, pad_y), text, font=font, fill=255, anchor="lt")
+            else:
+                gap = (target_box_w - total_words_w) / (len(words) - 1)
+                cx = float(pad_x)
+                for w, ww in zip(words, word_widths):
+                    temp_draw.text((int(round(cx)), pad_y), w, font=font, fill=255, anchor="lt")
+                    cx += ww + gap
+    else:
+        temp_img = Image.new("L", (tw + pad_x * 2, th + pad_y * 2), 0)
+        temp_draw = ImageDraw.Draw(temp_img)
+        temp_draw.text((pad_x, pad_y), text, font=font, fill=255, anchor="lt")
+
+    return temp_img.point(lambda p: 255 if p > 90 else 0, mode="1")
 
 
 def render_clean_gif_frame(
@@ -203,10 +268,15 @@ def render_clean_gif_frame(
         (spacing if not item["text"] else max(item["base_h"], spacing))
         for item in lines_data
     )
-    # Comienza dentro del cuadro visible para garantizar que el texto se vea desde el inicio
     start_y = HEIGHT * 0.72
     end_y = -max(total_height, 80) - 20
     current_y = start_y - (progress * speed) * (start_y - end_y)
+
+    # Eje y ancho del bloque fijos horizontalmente para evitar oscilación lateral
+    fixed_center_x = WIDTH // 2
+    fixed_block_w = int(round(WIDTH * TEXT_BLOCK_RATIO))
+    fixed_block_left = fixed_center_x - (fixed_block_w // 2)
+    fixed_block_right = fixed_block_left + fixed_block_w
 
     cursor_y = current_y
     for item in lines_data:
@@ -225,53 +295,29 @@ def render_clean_gif_frame(
             continue
 
         norm_y = min(max(cursor_y / HEIGHT, 0.0), 1.0)
-        # Escala de perspectiva uniforme en ancho y alto según posición vertical
         perspective_scale = max((1.0 - tilt) + tilt * (norm_y ** 1.15), 0.45)
         scaled_px = max(int(round(fixed_px * perspective_scale)), 12)
-        block_w = max(int(round((WIDTH * TEXT_BLOCK_RATIO) * perspective_scale)), 80)
 
-        font = get_font(scaled_px, family_key)
-        bbox = probe_draw.textbbox((0, 0), text, font=font)
-        tw = max(bbox[2] - bbox[0], 1)
-        th = max(bbox[3] - bbox[1], 1)
+        mask = render_line_at_size(
+            text=text,
+            size_px=scaled_px,
+            family_key=family_key,
+            target_box_w=fixed_block_w,
+            can_justify=can_justify,
+            align_mode=align_mode,
+            probe_draw=probe_draw,
+        )
 
-        if align_mode == "justify" and can_justify:
-            words = text.split()
-            temp_img = Image.new("L", (block_w + 16, th + 16), 0)
-            temp_draw = ImageDraw.Draw(temp_img)
-            if len(words) <= 1:
-                temp_draw.text((8, 8), text, font=font, fill=255)
-            else:
-                word_widths = []
-                for w in words:
-                    b = probe_draw.textbbox((0, 0), w, font=font)
-                    word_widths.append(max(b[2] - b[0], 1))
-                total_words_w = sum(word_widths)
-                if total_words_w >= block_w:
-                    temp_draw.text((8, 8), text, font=font, fill=255)
-                else:
-                    gap = (block_w - total_words_w) / (len(words) - 1)
-                    cx = 8.0
-                    for w, ww in zip(words, word_widths):
-                        temp_draw.text((int(round(cx)), 8), w, font=font, fill=255)
-                        cx += ww + gap
-        else:
-            temp_img = Image.new("L", (tw + 16, th + 16), 0)
-            temp_draw = ImageDraw.Draw(temp_img)
-            temp_draw.text((8, 8), text, font=font, fill=255)
-
-        mask = temp_img.point(lambda p: 255 if p > 90 else 0, mode="1")
         target_w, _ = mask.size
 
-        block_left = (WIDTH - block_w) // 2
-        block_right = block_left + block_w
-
+        # Inclinación simétrica estable respecto al centro fijo horizontal
+        funnel_factor = (1.0 - norm_y) * (tilt * 0.35)
         if align_mode == "left":
-            paste_x = block_left
+            paste_x = int(round(fixed_block_left + (fixed_block_w * 0.5) * funnel_factor))
         elif align_mode == "right":
-            paste_x = block_right - target_w
+            paste_x = int(round((fixed_block_right - target_w) - (fixed_block_w * 0.5) * funnel_factor))
         else:
-            paste_x = (WIDTH - target_w) // 2
+            paste_x = fixed_center_x - (target_w // 2)
 
         paste_y = int(round(cursor_y))
         frame.paste(1, (paste_x, paste_y), mask)
@@ -282,6 +328,10 @@ def render_clean_gif_frame(
 
 
 def build_transparent_gif() -> bytes:
+    ep_clean = clean_str(episode)
+    ti_clean = clean_str(title)
+    bd_clean = clean_str(body)
+
     body_px = pt_to_canvas_px(font_size_pt)
     header_px = pt_to_canvas_px(font_size_pt + 5)
 
@@ -295,22 +345,22 @@ def build_transparent_gif() -> bytes:
     max_wrap_w = int(WIDTH * TEXT_BLOCK_RATIO)
 
     raw_lines = []
-    if episode.strip():
-        for ep_line, _ in wrap_lines(episode.strip().upper(), font_header, max_wrap_w, probe_draw):
-            bbox = probe_draw.textbbox((0, 0), ep_line, font=font_header)
+    if ep_clean.strip():
+        for ep_line, _ in wrap_lines(ep_clean.strip().upper(), font_header, max_wrap_w, probe_draw):
+            bbox = probe_draw.textbbox((0, 0), ep_line, font=font_header, anchor="lt")
             raw_lines.append((ep_line, header_px, max(bbox[3] - bbox[1], 1), False))
-    if title.strip():
-        for ti_line, _ in wrap_lines(title.strip().upper(), font_header, max_wrap_w, probe_draw):
-            bbox = probe_draw.textbbox((0, 0), ti_line, font=font_header)
+    if ti_clean.strip():
+        for ti_line, _ in wrap_lines(ti_clean.strip().upper(), font_header, max_wrap_w, probe_draw):
+            bbox = probe_draw.textbbox((0, 0), ti_line, font=font_header, anchor="lt")
             raw_lines.append((ti_line, header_px, max(bbox[3] - bbox[1], 1), False))
-    if episode.strip() or title.strip():
+    if ep_clean.strip() or ti_clean.strip():
         raw_lines.append(("", body_px, 1, False))
 
-    for wrapped_line, can_just in wrap_lines(body, font_body, max_wrap_w, probe_draw):
+    for wrapped_line, can_just in wrap_lines(bd_clean, font_body, max_wrap_w, probe_draw):
         if not wrapped_line:
             raw_lines.append(("", body_px, 1, False))
         else:
-            bbox = probe_draw.textbbox((0, 0), wrapped_line, font=font_body)
+            bbox = probe_draw.textbbox((0, 0), wrapped_line, font=font_body, anchor="lt")
             raw_lines.append((wrapped_line, body_px, max(bbox[3] - bbox[1], 1), can_just))
 
     if not raw_lines:
@@ -320,7 +370,7 @@ def build_transparent_gif() -> bytes:
         {
             "text": t,
             "fixed_px": px_sz,
-            "base_h": th + 4,
+            "base_h": th + 6,
             "can_justify": cj,
         }
         for (t, px_sz, th, cj) in raw_lines
