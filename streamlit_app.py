@@ -1,15 +1,14 @@
 import io
-import math
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
 st.set_page_config(page_title="Star Wars Crawl Studio", layout="wide")
 
-st.title("Galactic Crawl Studio (Transparent GIF)")
-st.caption("Genera una animación tipo intro de Star Wars con fondo transparente en formato GIF.")
+st.title("Galactic Crawl Studio (GIF Transparente)")
+st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, más suave y ajustable.")
 
 with st.sidebar:
-    st.header("Configuración")
+    st.header("Texto y color")
     episode = st.text_input("Episodio", "EPISODE IV")
     title = st.text_input("Título", "A NEW TRANSPARENT HOPE")
     body = st.text_area(
@@ -17,21 +16,56 @@ with st.sidebar:
         "Es un período de guerra civil.\n\n"
         "Las naves espaciales rebeldes han logrado "
         "exportar animaciones con fondo transparente "
-        "directamente desde el navegador.\n\n"
-        "Elige cualquier color y descarga tu GIF listo "
-        "para editar sobre cualquier escena.",
+        "para colocarlas sobre cualquier video.\n\n"
+        "Ajusta los cuadros y la velocidad para lograr "
+        "un movimiento más suave y lento.",
         height=160,
     )
     text_color = st.color_picker("Color del texto", "#FFE81F")
-    frames_count = st.slider("Cantidad de cuadros (frames)", 16, 60, 30)
-    fps = st.slider("Velocidad (FPS)", 8, 30, 15)
-    tilt_strength = st.slider("Inclinación en perspectiva", 0.25, 0.75, 0.52)
 
-WIDTH, HEIGHT = 640, 360
+    st.header("Suavidad y velocidad")
+    frames_count = st.slider(
+        "Cantidad de cuadros (más cuadros = más suavidad)",
+        min_value=20,
+        max_value=140,
+        value=72,
+        step=2,
+    )
+    frame_duration_ms = st.slider(
+        "Duración por cuadro en ms (más alto = más lento)",
+        min_value=30,
+        max_value=250,
+        value=90,
+        step=5,
+        help="Ejemplo: 72 cuadros a 90 ms ≈ 6.5 segundos de animación.",
+    )
+    scroll_distance_factor = st.slider(
+        "Recorrido / lentitud del avance",
+        min_value=0.35,
+        max_value=1.50,
+        value=0.75,
+        step=0.05,
+        help="Valores menores hacen que el texto avance más despacio en el mismo número de cuadros.",
+    )
+    tilt_strength = st.slider(
+        "Inclinación en perspectiva",
+        min_value=0.15,
+        max_value=0.55,
+        value=0.35,
+        step=0.01,
+    )
+
+WIDTH, HEIGHT = 800, 450
 
 
 def get_font(size: int):
-    for font_name in ("DejaVuSans-Bold.ttf", "arial.ttf"):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "DejaVuSans-Bold.ttf",
+        "arialbd.ttf",
+        "arial.ttf",
+    ]
+    for font_name in candidates:
         try:
             return ImageFont.truetype(font_name, size)
         except OSError:
@@ -39,12 +73,13 @@ def get_font(size: int):
     return ImageFont.load_default()
 
 
-def hex_to_rgba(hex_color: str, alpha: int = 255):
+def hex_to_rgb(hex_color: str):
     clean = hex_color.lstrip("#")
-    r = int(clean[0:2], 16)
-    g = int(clean[2:4], 16)
-    b = int(clean[4:6], 16)
-    return (r, g, b, alpha)
+    return (
+        int(clean[0:2], 16),
+        int(clean[2:4], 16),
+        int(clean[4:6], 16),
+    )
 
 
 def wrap_lines(text: str, font: ImageFont.ImageFont, max_width: int, draw: ImageDraw.ImageDraw):
@@ -69,75 +104,118 @@ def wrap_lines(text: str, font: ImageFont.ImageFont, max_width: int, draw: Image
     return wrapped
 
 
+def render_clean_gif_frame(
+    lines_data,
+    progress: float,
+    rgb_color: tuple,
+    tilt: float,
+    speed_factor: float,
+) -> Image.Image:
+    """
+    Renderiza un cuadro con fondo transparente real para GIF (índice 0 reservado
+    para transparencia y sin bordes semitransparentes que generen ruido).
+    """
+    # Usamos modo P (paleta) con índice 0 como transparente
+    frame = Image.new("P", (WIDTH, HEIGHT), 0)
+    palette = [0, 0, 0] + list(rgb_color) + [0] * (256 * 3 - 6)
+    frame.putpalette(palette)
+
+    draw = ImageDraw.Draw(frame)
+
+    total_height = sum(item["height"] for item in lines_data)
+    start_y = HEIGHT * 0.92
+    end_y = -total_height - 40
+    current_y = start_y - (progress * speed_factor) * (start_y - end_y)
+
+    cursor_y = current_y
+    for item in lines_data:
+        line_h = item["height"]
+        text = item["text"]
+        font = item["font"]
+
+        if not text:
+            cursor_y += line_h
+            continue
+
+        # Posición vertical normalizada (0 arriba cerca del horizonte, 1 abajo)
+        norm_y = min(max(cursor_y / HEIGHT, 0.0), 1.0)
+
+        # Ocultar muy cerca del borde superior para simular desvanecimiento en el horizonte
+        if cursor_y < HEIGHT * 0.14 or cursor_y > HEIGHT + 20:
+            cursor_y += line_h
+            continue
+
+        # Escala en perspectiva: más angosto arriba, más amplio abajo
+        perspective_scale = (1.0 - tilt) + tilt * (norm_y ** 1.25)
+
+        bbox = draw.textbbox((0, 0), text, font=font)
+        tw = max(bbox[2] - bbox[0], 1)
+        th = max(bbox[3] - bbox[1], 1)
+
+        # Dibujamos la línea nítida en un lienzo temporal en escala de grises
+        temp_w = tw + 12
+        temp_h = th + 12
+        temp_img = Image.new("L", (temp_w, temp_h), 0)
+        temp_draw = ImageDraw.Draw(temp_img)
+        temp_draw.text((6, 6), text, font=font, fill=255)
+
+        target_w = max(int(temp_w * perspective_scale), 1)
+        target_h = max(int(temp_h * (0.75 + 0.25 * norm_y)), 1)
+        resized = temp_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+        # Umbral limpio para evitar píxeles grises sucios en GIF transparente
+        mask = resized.point(lambda p: 255 if p > 110 else 0, mode="1")
+
+        paste_x = (WIDTH - target_w) // 2
+        paste_y = int(cursor_y)
+
+        # Color de texto = índice 1 en la paleta
+        frame.paste(1, (paste_x, paste_y), mask)
+
+        cursor_y += line_h
+
+    return frame
+
+
 def build_transparent_gif() -> bytes:
-    font_header = get_font(22)
-    font_body = get_font(20)
+    font_header = get_font(26)
+    font_body = get_font(22)
+    rgb = hex_to_rgb(text_color)
 
-    probe = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    probe = Image.new("L", (WIDTH, HEIGHT), 0)
     probe_draw = ImageDraw.Draw(probe)
-    lines = [
-        (episode.upper(), font_header, True),
-        (title.upper(), font_header, True),
-        ("", font_body, False),
+
+    raw_lines = [
+        (episode.strip().upper(), font_header, 38),
+        (title.strip().upper(), font_header, 46),
+        ("", font_body, 22),
     ]
-    for line in wrap_lines(body, font_body, int(WIDTH * 0.72), probe_draw):
-        lines.append((line, font_body, False))
+    for wrapped_line in wrap_lines(body, font_body, int(WIDTH * 0.72), probe_draw):
+        raw_lines.append((wrapped_line, font_body, 32))
 
-    line_height = 28
-    total_text_h = max(len(lines) * line_height, 1)
-    frames = []
+    lines_data = [
+        {"text": t, "font": f, "height": h}
+        for (t, f, h) in raw_lines
+    ]
 
-    for idx in range(frames_count):
-        progress = idx / max(frames_count - 1, 1)
-        # Base con transparencia real (RGBA con alfa 0)
-        base = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(base)
-
-        scroll_y = (HEIGHT * 0.88) - progress * (HEIGHT * 0.88 + total_text_h)
-
-        for i, (text, fnt, is_header) in enumerate(lines):
-            if not text:
-                continue
-            y_pos = scroll_y + i * line_height
-            if y_pos < -line_height or y_pos > HEIGHT + line_height:
-                continue
-
-            # Factor de profundidad: arriba más lejos (más angosto), abajo más cerca
-            depth = min(max((y_pos + 40) / (HEIGHT + 40), 0.08), 1.0)
-            scale_x = (1.0 - tilt_strength) + tilt_strength * (depth ** 1.35)
-
-            # Desvanecimiento suave cerca del horizonte superior
-            fade = min(max((y_pos - 20) / 110.0, 0.0), 1.0)
-            alpha = int(255 * fade)
-            if alpha <= 5:
-                continue
-
-            bbox = draw.textbbox((0, 0), text, font=fnt)
-            tw = max(bbox[2] - bbox[0], 1)
-            th = max(bbox[3] - bbox[1], 1)
-
-            line_img = Image.new("RGBA", (tw + 8, th + 8), (0, 0, 0, 0))
-            line_draw = ImageDraw.Draw(line_img)
-            color_rgba = hex_to_rgba(text_color, alpha)
-            line_draw.text((4, 4), text, font=fnt, fill=color_rgba)
-
-            new_w = max(int(tw * scale_x) + 8, 1)
-            new_h = max(int(th * (0.72 + 0.28 * depth)) + 8, 1)
-            stretched = line_img.resize((new_w, new_h), Image.Resampling.BICUBIC)
-
-            x_pos = (WIDTH - new_w) // 2
-            base.alpha_composite(stretched, (x_pos, int(y_pos)))
-
-        frames.append(base)
+    frames = [
+        render_clean_gif_frame(
+            lines_data=lines_data,
+            progress=i / max(frames_count - 1, 1),
+            rgb_color=rgb,
+            tilt=tilt_strength,
+            speed_factor=scroll_distance_factor,
+        )
+        for i in range(frames_count)
+    ]
 
     out = io.BytesIO()
-    duration_ms = int(1000 / fps)
     frames[0].save(
         out,
         format="GIF",
         save_all=True,
         append_images=frames[1:],
-        duration=duration_ms,
+        duration=frame_duration_ms,
         loop=0,
         transparency=0,
         disposal=2,
@@ -149,8 +227,8 @@ gif_bytes = build_transparent_gif()
 
 col1, col2 = st.columns([2, 1])
 with col1:
-    st.subheader("Vista previa del GIF generado")
-    st.image(gif_bytes, caption="GIF con canal de transparencia", use_container_width=True)
+    st.subheader("Vista previa del GIF")
+    st.image(gif_bytes, caption="GIF generado con transparencia", use_container_width=True)
 
 with col2:
     st.subheader("Descargar")
@@ -161,7 +239,5 @@ with col2:
         mime="image/gif",
         use_container_width=True,
     )
-    st.info(
-        "Tip: Abre el GIF descargado en un editor de video o visor con fondo "
-        "transparente para comprobar que no tiene fondo sólido."
-    )
+    duracion_total = (frames_count * frame_duration_ms) / 1000
+    st.caption(f"Duración aproximada del ciclo: **{duracion_total:.1f} s**")
