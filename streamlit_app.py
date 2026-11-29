@@ -341,22 +341,9 @@ def build_base_line_images(
     return prepared
 
 
-def _compute_scale_at_y(y_pos: float, tilt: float) -> float:
-    norm_y = min(max(y_pos / HEIGHT, 0.0), 1.0)
-    perspective_factor = (1.0 - norm_y) ** 1.15
-    raw_scale = 1.08 - tilt * perspective_factor * 0.85
-    return max(raw_scale, 0.32)
-
-
-def _estimate_effective_height(step_heights: list[float], start_y: float, tilt: float) -> float:
-    sim_y = start_y
-    accum_h = 0.0
-    for h in step_heights:
-        sc = _compute_scale_at_y(sim_y, tilt)
-        step_px = h * sc
-        accum_h += step_px
-        sim_y += step_px
-    return accum_h
+def _compute_constant_scale(tilt: float) -> float:
+    # Tamaño e inclinación constantes para evitar deformaciones o cambios bruscos al alejarse
+    return max(1.0 - tilt * 0.45, 0.45)
 
 
 def render_clean_gif_frame(
@@ -372,23 +359,22 @@ def render_clean_gif_frame(
     palette = [0, 0, 0] + list(rgb_color) + [0] * (256 * 3 - 6)
     frame.putpalette(palette)
 
+    uniform_scale = _compute_constant_scale(tilt)
+
     step_heights = [
-        float(spacing if p["is_blank"] else max(p["base_h"], spacing))
+        float(spacing if p["is_blank"] else max(p["base_h"], spacing)) * uniform_scale
         for p in prepared_lines
     ]
-    last_line_h = max(step_heights[-1], 48.0) if step_heights else 48.0
+    total_scaled_h = sum(step_heights)
+    last_line_h = step_heights[-1] if step_heights else 48.0
 
     start_y = HEIGHT * 0.78
-    effective_block_h = _estimate_effective_height(step_heights, start_y, tilt)
-    full_exit_y = -(effective_block_h + last_line_h + 60.0)
-    total_travel = start_y - full_exit_y
+    # Termina exactamente cuando la última línea escrita sube hasta salir por completo del borde superior
+    end_y = -(total_scaled_h + last_line_h)
+    total_travel = start_y - end_y
 
-    # Permite desplazamientos bien lentos cuando speed < 1.0 y concluye limpio al final
-    paced_progress = (
-        min(max(progress * max(speed, 0.05), 0.0), 1.0)
-        if speed >= 1.0
-        else (min(max(progress * (0.20 + 0.80 * speed), 0.0), 1.0) if progress < 1.0 else 1.0)
-    )
+    # Velocidad constante a lo largo del recorrido hasta llegar a la última línea al final de la animación
+    paced_progress = min(max(progress * max(speed, 0.05), 0.0), 1.0) if progress < 1.0 else 1.0
     current_y = start_y - paced_progress * total_travel
 
     fixed_center_x = WIDTH * 0.5
@@ -396,10 +382,8 @@ def render_clean_gif_frame(
 
     cursor_y_float = float(current_y)
     for p, step_h in zip(prepared_lines, step_heights):
-        uniform_scale = _compute_scale_at_y(cursor_y_float, tilt)
-
         if p["is_blank"]:
-            cursor_y_float += step_h * uniform_scale
+            cursor_y_float += step_h
             continue
 
         src_img = p["img_l"]
@@ -409,11 +393,10 @@ def render_clean_gif_frame(
         new_h = max(int(round(exact_h)), 1)
 
         if cursor_y_float + new_h < -40 or cursor_y_float > HEIGHT + 40:
-            cursor_y_float += step_h * uniform_scale
+            cursor_y_float += step_h
             continue
 
         scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        # Umbral equilibrado (85) para mantener bordes nítidos sin perder tildes ni "ñ"
         mask = scaled_l.point(lambda val: 255 if val > 85 else 0, mode="1")
 
         scaled_pad_x = p["pad_x"] * uniform_scale
@@ -434,7 +417,7 @@ def render_clean_gif_frame(
         paste_y = int(round(cursor_y_float - scaled_pad_y))
         frame.paste(1, (paste_x, paste_y), mask)
 
-        cursor_y_float += step_h * uniform_scale
+        cursor_y_float += step_h
 
     return frame
 
