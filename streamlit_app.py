@@ -131,14 +131,14 @@ with st.sidebar:
         "Cantidad de cuadros",
         min_value=20,
         max_value=240,
-        value=120,
+        value=140,
         step=2,
     )
     fps = st.slider(
         "Cuadros por segundo (FPS)",
         min_value=4,
         max_value=30,
-        value=15,
+        value=12,
         step=1,
         help="Menos FPS da un aspecto más lento o pausado; más FPS aumenta la fluidez.",
     )
@@ -146,7 +146,7 @@ with st.sidebar:
         "Velocidad de desplazamiento",
         min_value=0.01,
         max_value=1.50,
-        value=0.15,
+        value=0.06,
         step=0.01,
         help="Controla qué tan lento o rápido avanza el texto en el recorrido.",
     )
@@ -360,26 +360,13 @@ def _compute_vertical_foreshortening(y_pos: float, tilt: float) -> float:
 
 
 def _compute_duration_ms(prepared_lines, spacing: int, tilt: float, speed: float, frames_cnt: int, fps_val: int) -> int:
-    text_chars = sum(len(p["img_l"].mode) if p["img_l"] else 0 for p in prepared_lines)
-    non_blank_lines = sum(1 for p in prepared_lines if not p["is_blank"])
-    base_heights = [
-        float(spacing if p["is_blank"] else max(p["base_h"], spacing))
-        for p in prepared_lines
-    ]
-    total_h = sum(base_heights)
-    volume_factor = (total_h / 180.0) + (non_blank_lines * 0.12) + (text_chars * 0.003)
+    # Hace que los cuadros duren lo suficiente para una lectura cómoda y pausada en velocidades bajas
     safe_speed = max(speed, 0.01)
-    # Desplazamiento mucho más pausado y gradual en velocidades bajas (hasta 30s máx.)
-    slowdown_multiplier = (0.35 / safe_speed) ** 0.85 if safe_speed < 0.35 else (0.35 / safe_speed)
-    proportional_sec = min(max((3.5 + volume_factor * 2.2) * slowdown_multiplier, 2.5), 30.0)
-    total_ms = int(round(proportional_sec * 1000))
-    # Respeta la suavidad usando el mayor tiempo entre el cálculo proporcional y el FPS elegido
-    fps_ms = max(int(round(1000 / max(fps_val, 1))), 20)
-    prop_frame_ms = max(int(round(total_ms / max(frames_cnt, 1))), 20)
-    per_frame_ms = max(prop_frame_ms, fps_ms)
-    if per_frame_ms * max(frames_cnt, 1) > 30000:
-        per_frame_ms = max(30000 // max(frames_cnt, 1), 20)
-    return per_frame_ms
+    reading_factor = (0.20 / safe_speed) ** 1.15
+    base_frame_ms = max(int(round(1000 / max(fps_val, 1))), 50)
+    per_frame_ms = int(round(base_frame_ms * max(reading_factor, 0.5)))
+    # Tope de 300 ms por cuadro para que la animación sea lenta pero fluida y no supere ~45-60s
+    return max(min(per_frame_ms, 300), 40)
 
 
 def render_clean_gif_frame(
@@ -417,11 +404,11 @@ def render_clean_gif_frame(
     end_y = -(total_perspective_h + last_non_blank_h * 1.5 + 50.0)
     total_travel = start_y - end_y
 
-    # Interpolación suavizada (quintic ease-in-out ligero) mezclada con avance lineal para movimiento fluido y constante
+    # Escala el avance del texto según scroll_speed para que valores bajos avancen poco a poco
     clamped_p = min(max(progress, 0.0), 1.0)
-    quintic_p = clamped_p * clamped_p * clamped_p * (clamped_p * (clamped_p * 6.0 - 15.0) + 10.0)
-    blended_p = 0.85 * clamped_p + 0.15 * quintic_p
-    current_y = start_y - blended_p * total_travel
+    speed_gain = min(max(speed / 0.20, 0.05), 3.0)
+    effective_p = min(clamped_p * speed_gain, 1.0) if clamped_p < 1.0 else 1.0
+    current_y = start_y - effective_p * total_travel
 
     fixed_center_x = WIDTH * 0.5
     fixed_block_w = float(WIDTH * TEXT_BLOCK_RATIO)
@@ -576,7 +563,7 @@ with col2:
         mime="image/gif",
         use_container_width=True,
     )
-    duracion_total = min((frames_count * frame_duration_ms) / 1000, 30.0)
+    duracion_total = (frames_count * frame_duration_ms) / 1000
     st.caption(
         f"Tamaño: **{font_size_pt} pt** | Inclinación: **{int(tilt_strength * 100)}%** | "
         f"FPS: **{fps}** | Duración aprox.: **{duracion_total:.1f} s**"
