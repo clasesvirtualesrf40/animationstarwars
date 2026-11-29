@@ -11,17 +11,15 @@ st.title("Galactic Crawl Studio (GIF Transparente)")
 st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, tildes reales y letras sin encogerse ni unirse.")
 
 FONT_OPTIONS = {
-    "Español Pro (Noto Sans Bold)": {
+    "Español Pro (Sans Bold)": {
         "paths": [
-            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
             "C:\\Windows\\Fonts\\arialbd.ttf",
-            "/tmp/NotoSans-Bold.ttf",
+            "/tmp/DejaVuSans-Bold.ttf",
         ],
-        "url": "https://github.com/google/fonts/raw/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
-        "fallback_url": "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans-Bold.ttf",
-        "tmp_path": "/tmp/NotoSans-Bold.ttf",
+        "url": "https://github.com/dejavu-fonts/dejavu-fonts/raw/master/ttf/DejaVuSans-Bold.ttf",
+        "tmp_path": "/tmp/DejaVuSans-Bold.ttf",
     },
     "Sans Bold": {
         "paths": [
@@ -176,24 +174,22 @@ def _font_supports_spanish_glyphs(font_path: str) -> bool:
 
 
 def resolve_font_file(family_key: str) -> str | None:
-    cfg = FONT_OPTIONS.get(family_key, FONT_OPTIONS["Español Pro (Noto Sans Bold)"])
+    cfg = FONT_OPTIONS.get(family_key, FONT_OPTIONS["Español Pro (Sans Bold)"])
     for p in cfg["paths"]:
         if p and os.path.isfile(p) and os.path.getsize(p) > 10000:
             if _font_supports_spanish_glyphs(p):
                 return p
 
     tmp_path = cfg.get("tmp_path")
-    urls = [u for u in [cfg.get("url"), cfg.get("fallback_url")] if u]
-    for url in urls:
-        if tmp_path:
-            try:
-                if not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) < 10000:
-                    urllib.request.urlretrieve(url, tmp_path)
-                if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 10000:
-                    if _font_supports_spanish_glyphs(tmp_path):
-                        return tmp_path
-            except Exception:
-                pass
+    url = cfg.get("url")
+    if tmp_path and url:
+        try:
+            if not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) < 10000:
+                urllib.request.urlretrieve(url, tmp_path)
+            if os.path.isfile(tmp_path) and os.path.getsize(tmp_path) > 10000:
+                return tmp_path
+        except Exception:
+            pass
 
     for p in cfg["paths"]:
         if p and os.path.isfile(p) and os.path.getsize(p) > 10000:
@@ -380,5 +376,162 @@ def render_clean_gif_frame(
 
     start_y = HEIGHT * 0.78
     effective_block_h = _estimate_effective_height(step_heights, start_y, tilt)
-    # Garantiza que en progress = 1.0 la última línea salga por completo por encima del cuadro
-    full_exit
+    full_exit_y = -(effective_block_h + last_line_h + 60.0)
+    total_travel = start_y - full_exit_y
+
+    paced_progress = (
+        min(max(progress * max(speed, 0.05), 0.0), 1.0)
+        if speed >= 1.0
+        else (min(max(progress * (0.55 + 0.45 * speed), 0.0), 1.0) if progress < 1.0 else 1.0)
+    )
+    current_y = start_y - paced_progress * total_travel
+
+    fixed_center_x = WIDTH * 0.5
+    fixed_block_w = float(WIDTH * TEXT_BLOCK_RATIO)
+
+    cursor_y_float = float(current_y)
+    for p, step_h in zip(prepared_lines, step_heights):
+        uniform_scale = _compute_scale_at_y(cursor_y_float, tilt)
+
+        if p["is_blank"]:
+            cursor_y_float += step_h * uniform_scale
+            continue
+
+        src_img = p["img_l"]
+        exact_w = src_img.width * uniform_scale
+        exact_h = src_img.height * uniform_scale
+        new_w = max(int(round(exact_w)), 1)
+        new_h = max(int(round(exact_h)), 1)
+
+        if cursor_y_float + new_h < -40 or cursor_y_float > HEIGHT + 40:
+            cursor_y_float += step_h * uniform_scale
+            continue
+
+        scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        mask = scaled_l.point(lambda val: 255 if val > 48 else 0).convert("1")
+
+        scaled_pad_x = p["pad_x"] * uniform_scale
+        scaled_pad_y = p["pad_y"] * uniform_scale
+        scaled_text_w = p["tw"] * uniform_scale
+        scaled_block_w = fixed_block_w * uniform_scale
+        scaled_block_left = fixed_center_x - (scaled_block_w * 0.5)
+        scaled_block_right = scaled_block_left + scaled_block_w
+
+        if align_mode == "left":
+            exact_paste_x = scaled_block_left - scaled_pad_x
+        elif align_mode == "right":
+            exact_paste_x = scaled_block_right - scaled_text_w - scaled_pad_x
+        else:
+            exact_paste_x = fixed_center_x - (exact_w * 0.5)
+
+        paste_x = int(round(exact_paste_x))
+        paste_y = int(round(cursor_y_float - scaled_pad_y))
+        frame.paste(1, (paste_x, paste_y), mask)
+
+        cursor_y_float += step_h * uniform_scale
+
+    return frame
+
+
+def build_transparent_gif() -> bytes:
+    ep_clean = clean_str(episode)
+    ti_clean = clean_str(title)
+    bd_clean = clean_str(body)
+
+    body_px = pt_to_canvas_px(font_size_pt)
+    header_px = pt_to_canvas_px(font_size_pt + 5)
+
+    font_header = get_font(header_px, font_family)
+    font_body = get_font(body_px, font_family)
+    rgb = hex_to_rgb(text_color)
+
+    probe = Image.new("L", (WIDTH, HEIGHT), 0)
+    probe_draw = ImageDraw.Draw(probe)
+
+    max_wrap_w = int(WIDTH * TEXT_BLOCK_RATIO)
+
+    raw_lines = []
+    if ep_clean.strip():
+        for ep_line, _ in wrap_lines(ep_clean.strip().upper(), font_header, max_wrap_w, probe_draw):
+            raw_lines.append((ep_line, header_px, text_height(probe_draw, ep_line, font_header), False))
+    if ti_clean.strip():
+        for ti_line, _ in wrap_lines(ti_clean.strip().upper(), font_header, max_wrap_w, probe_draw):
+            raw_lines.append((ti_line, header_px, text_height(probe_draw, ti_line, font_header), False))
+    if ep_clean.strip() or ti_clean.strip():
+        raw_lines.append(("", body_px, 1, False))
+
+    for wrapped_line, can_just in wrap_lines(bd_clean, font_body, max_wrap_w, probe_draw):
+        if not wrapped_line:
+            raw_lines.append(("", body_px, 1, False))
+        else:
+            raw_lines.append((wrapped_line, body_px, text_height(probe_draw, wrapped_line, font_body), can_just))
+
+    if not raw_lines:
+        raw_lines.append(("STAR WARS CRAWL", body_px, body_px, False))
+
+    lines_data = [
+        {
+            "text": t,
+            "fixed_px": px_sz,
+            "base_h": th + 8,
+            "can_justify": cj,
+        }
+        for (t, px_sz, th, cj) in raw_lines
+    ]
+
+    prepared_lines = build_base_line_images(
+        lines_data=lines_data,
+        family_key=font_family,
+        align_mode=alignment,
+        probe_draw=probe_draw,
+    )
+
+    frames = [
+        render_clean_gif_frame(
+            prepared_lines=prepared_lines,
+            progress=i / max(frames_count - 1, 1),
+            rgb_color=rgb,
+            tilt=tilt_strength,
+            speed=scroll_speed,
+            spacing=line_spacing,
+            align_mode=alignment,
+        )
+        for i in range(frames_count)
+    ]
+
+    duration_ms = max(int(1000 / fps), 10)
+    out = io.BytesIO()
+    frames[0].save(
+        out,
+        format="GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=duration_ms,
+        loop=0,
+        transparency=0,
+        disposal=2,
+    )
+    return out.getvalue()
+
+
+gif_bytes = build_transparent_gif()
+
+col1, col2 = st.columns([2, 1])
+with col1:
+    st.subheader("Vista previa del GIF")
+    st.image(io.BytesIO(gif_bytes), caption="GIF generado con transparencia", use_container_width=True)
+
+with col2:
+    st.subheader("Descargar")
+    st.download_button(
+        label="Descargar GIF transparente",
+        data=gif_bytes,
+        file_name="starwars_crawl_transparente.gif",
+        mime="image/gif",
+        use_container_width=True,
+    )
+    duracion_total = (frames_count * (1000 / fps)) / 1000
+    st.caption(
+        f"Tamaño: **{font_size_pt} pt** | Inclinación: **{int(tilt_strength * 100)}%** | "
+        f"FPS: **{fps}** | Duración aprox.: **{duracion_total:.1f} s**"
+    )
