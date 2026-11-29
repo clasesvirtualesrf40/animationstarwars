@@ -5,7 +5,7 @@ from PIL import Image, ImageDraw, ImageFont
 st.set_page_config(page_title="Star Wars Crawl Studio", layout="wide")
 
 st.title("Galactic Crawl Studio (GIF Transparente)")
-st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, texto centrado y ajustable.")
+st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, texto más grande y nítido.")
 
 FONT_OPTIONS = {
     "Sans Bold (DejaVu)": [
@@ -65,16 +65,16 @@ with st.sidebar:
 
     font_size = st.slider(
         "Tamaño del texto",
-        min_value=14,
-        max_value=44,
-        value=24,
+        min_value=20,
+        max_value=64,
+        value=34,
         step=1,
     )
     line_spacing = st.slider(
         "Separación entre líneas (px)",
-        min_value=14,
-        max_value=56,
-        value=26,
+        min_value=16,
+        max_value=72,
+        value=34,
         step=1,
     )
     tilt_strength = st.slider(
@@ -110,7 +110,8 @@ with st.sidebar:
         help="Controla qué tan rápido avanza el texto en el recorrido.",
     )
 
-WIDTH, HEIGHT = 800, 450
+WIDTH, HEIGHT = 960, 540
+TEXT_BLOCK_RATIO = 0.82
 
 
 def get_font(size: int, family_key: str):
@@ -156,7 +157,6 @@ def wrap_lines(text: str, font: ImageFont.ImageFont, max_width: int, draw: Image
         if current:
             para_lines.append(current)
         for idx, line in enumerate(para_lines):
-            # Última línea del párrafo no se justifica para evitar espacios exagerados
             is_last = idx == len(para_lines) - 1
             wrapped.append((line, not is_last))
     return wrapped
@@ -170,12 +170,12 @@ def render_justified_line(
     draw_probe: ImageDraw.ImageDraw,
 ) -> Image.Image:
     words = text.split()
-    temp_h = th + 12
-    temp_img = Image.new("L", (target_box_w + 12, temp_h), 0)
+    temp_h = th + 16
+    temp_img = Image.new("L", (target_box_w + 16, temp_h), 0)
     temp_draw = ImageDraw.Draw(temp_img)
 
     if len(words) <= 1:
-        temp_draw.text((6, 6), text, font=font, fill=255)
+        temp_draw.text((8, 8), text, font=font, fill=255)
         return temp_img
 
     word_widths = []
@@ -185,13 +185,13 @@ def render_justified_line(
 
     total_words_w = sum(word_widths)
     if total_words_w >= target_box_w:
-        temp_draw.text((6, 6), text, font=font, fill=255)
+        temp_draw.text((8, 8), text, font=font, fill=255)
         return temp_img
 
     gap = (target_box_w - total_words_w) / (len(words) - 1)
-    cursor_x = 6.0
+    cursor_x = 8.0
     for w, ww in zip(words, word_widths):
-        temp_draw.text((int(round(cursor_x)), 6), w, font=font, fill=255)
+        temp_draw.text((int(round(cursor_x)), 8), w, font=font, fill=255)
         cursor_x += ww + gap
 
     return temp_img
@@ -233,31 +233,32 @@ def render_clean_gif_frame(
 
         norm_y = min(max(cursor_y / HEIGHT, 0.0), 1.0)
 
-        if cursor_y < HEIGHT * 0.14 or cursor_y > HEIGHT + 20:
+        if cursor_y < HEIGHT * 0.10 or cursor_y > HEIGHT + 20:
             cursor_y += step_h
             continue
 
-        # Escala uniforme según inclinación y profundidad vertical
-        uniform_scale = max((1.0 - tilt) + tilt * (norm_y ** 1.2), 0.25)
+        # Escala uniforme con piso más alto para mantener el texto grande y legible
+        uniform_scale = max((1.0 - tilt) + tilt * (norm_y ** 1.15), 0.42)
 
         if align_mode == "justify" and can_justify:
-            box_w = int(WIDTH * 0.72)
+            box_w = int(WIDTH * TEXT_BLOCK_RATIO)
             temp_img = render_justified_line(text, font, box_w, item["th"], probe_draw)
         else:
-            temp_w = item["tw"] + 12
-            temp_h = item["th"] + 12
+            temp_w = item["tw"] + 16
+            temp_h = item["th"] + 16
             temp_img = Image.new("L", (temp_w, temp_h), 0)
             temp_draw = ImageDraw.Draw(temp_img)
-            temp_draw.text((6, 6), text, font=font, fill=255)
+            temp_draw.text((8, 8), text, font=font, fill=255)
 
-        target_w = max(int(temp_img.width * uniform_scale), 1)
-        target_h = max(int(temp_img.height * uniform_scale), 1)
-        resized = temp_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+        target_w = max(int(round(temp_img.width * uniform_scale)), 1)
+        target_h = max(int(round(temp_img.height * uniform_scale)), 1)
 
-        mask = resized.point(lambda p: 255 if p > 110 else 0, mode="1")
+        # Reducción limpia y umbral firme para evitar borrosidad y parpadeo en GIF
+        resized = temp_img.resize((target_w, target_h), Image.Resampling.BILINEAR)
+        crisp_gray = resized.point(lambda p: 255 if p > 155 else 0, mode="L")
+        mask = crisp_gray.resize((target_w, target_h), Image.Resampling.NEAREST).convert("1")
 
-        # Bloque centrado en perspectiva para alinear izquierda, derecha, centro o justificado
-        block_w = int((WIDTH * 0.72) * uniform_scale)
+        block_w = int(round((WIDTH * TEXT_BLOCK_RATIO) * uniform_scale))
         block_left = (WIDTH - block_w) // 2
         block_right = block_left + block_w
 
@@ -268,7 +269,7 @@ def render_clean_gif_frame(
         else:
             paste_x = (WIDTH - target_w) // 2
 
-        paste_y = int(cursor_y)
+        paste_y = int(round(cursor_y))
 
         frame.paste(1, (paste_x, paste_y), mask)
 
@@ -278,7 +279,7 @@ def render_clean_gif_frame(
 
 
 def build_transparent_gif() -> bytes:
-    header_size = max(font_size + 4, 16)
+    header_size = max(font_size + 6, 22)
     font_header = get_font(header_size, font_family)
     font_body = get_font(font_size, font_family)
     rgb = hex_to_rgb(text_color)
@@ -308,7 +309,7 @@ def build_transparent_gif() -> bytes:
     if episode.strip() or title.strip():
         raw_lines.append(("", font_body, 1, 1, False))
 
-    for wrapped_line, can_just in wrap_lines(body, font_body, int(WIDTH * 0.72), probe_draw):
+    for wrapped_line, can_just in wrap_lines(body, font_body, int(WIDTH * TEXT_BLOCK_RATIO), probe_draw):
         if not wrapped_line:
             raw_lines.append(("", font_body, 1, 1, False))
         else:
