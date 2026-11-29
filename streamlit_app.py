@@ -341,9 +341,16 @@ def build_base_line_images(
     return prepared
 
 
-def _compute_constant_scale(tilt: float) -> float:
-    # Tamaño e inclinación constantes para evitar deformaciones o cambios bruscos al alejarse
-    return max(1.0 - tilt * 0.45, 0.45)
+def _compute_starwars_scale(y_pos: float, tilt: float) -> float:
+    # Perspectiva clásica de Star Wars: mayor tamaño abajo y estrechamiento progresivo hacia el horizonte superior
+    horizon_y = HEIGHT * 0.10
+    span_y = max(HEIGHT - horizon_y, 1.0)
+    depth_t = min(max((y_pos - horizon_y) / span_y, 0.0), 1.0)
+    # Curva cúbica suave para simular profundidad real hacia el punto de fuga superior
+    perspective_curve = depth_t ** 1.65
+    min_scale = max(1.0 - tilt * 0.78, 0.22)
+    max_scale = 1.0 + tilt * 0.35
+    return min_scale + (max_scale - min_scale) * perspective_curve
 
 
 def render_clean_gif_frame(
@@ -359,21 +366,17 @@ def render_clean_gif_frame(
     palette = [0, 0, 0] + list(rgb_color) + [0] * (256 * 3 - 6)
     frame.putpalette(palette)
 
-    uniform_scale = _compute_constant_scale(tilt)
-
-    step_heights = [
-        float(spacing if p["is_blank"] else max(p["base_h"], spacing)) * uniform_scale
+    base_heights = [
+        float(spacing if p["is_blank"] else max(p["base_h"], spacing))
         for p in prepared_lines
     ]
-    total_scaled_h = sum(step_heights)
-    last_line_h = step_heights[-1] if step_heights else 48.0
+    total_base_h = sum(base_heights)
+    last_line_h = base_heights[-1] if base_heights else 48.0
 
     start_y = HEIGHT * 0.78
-    # Termina exactamente cuando la última línea escrita sube hasta salir por completo del borde superior
-    end_y = -(total_scaled_h + last_line_h)
+    end_y = -(total_base_h + last_line_h)
     total_travel = start_y - end_y
 
-    # Velocidad constante a lo largo del recorrido hasta llegar a la última línea al final de la animación
     paced_progress = min(max(progress * max(speed, 0.05), 0.0), 1.0) if progress < 1.0 else 1.0
     current_y = start_y - paced_progress * total_travel
 
@@ -381,7 +384,10 @@ def render_clean_gif_frame(
     fixed_block_w = float(WIDTH * TEXT_BLOCK_RATIO)
 
     cursor_y_float = float(current_y)
-    for p, step_h in zip(prepared_lines, step_heights):
+    for p, base_h in zip(prepared_lines, base_heights):
+        uniform_scale = _compute_starwars_scale(cursor_y_float, tilt)
+        step_h = base_h * uniform_scale
+
         if p["is_blank"]:
             cursor_y_float += step_h
             continue
