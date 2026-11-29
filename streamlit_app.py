@@ -1,11 +1,12 @@
 import io
+import os
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
 st.set_page_config(page_title="Star Wars Crawl Studio", layout="wide")
 
 st.title("Galactic Crawl Studio (GIF Transparente)")
-st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, tamaño en pt y salto de línea automático.")
+st.caption("Genera una animación tipo intro de Star Wars con fondo transparente, tamaño visible y salto de línea automático.")
 
 FONT_OPTIONS = {
     "Sans Bold (DejaVu)": [
@@ -52,7 +53,7 @@ with st.sidebar:
         "Las naves espaciales rebeldes han logrado "
         "exportar animaciones con fondo transparente "
         "para colocarlas sobre cualquier video.\n\n"
-        "Ajusta el tamaño en pt, el interlineado, la velocidad "
+        "Ajusta el tamaño, el interlineado, la velocidad "
         "y los cuadros por segundo a tu gusto.",
         height=160,
     )
@@ -65,15 +66,15 @@ with st.sidebar:
 
     font_size_pt = st.slider(
         "Tamaño del texto (pt)",
-        min_value=14,
-        max_value=48,
+        min_value=12,
+        max_value=54,
         value=24,
         step=1,
     )
     line_spacing = st.slider(
         "Separación entre líneas (px)",
-        min_value=18,
-        max_value=72,
+        min_value=16,
+        max_value=80,
         value=36,
         step=1,
     )
@@ -111,26 +112,42 @@ with st.sidebar:
     )
 
 WIDTH, HEIGHT = 960, 540
-TEXT_BLOCK_RATIO = 0.82
+TEXT_BLOCK_RATIO = 0.84
 
 
-def pt_to_px(pt_value: float) -> int:
-    # Conversión estándar de puntos tipográficos (72 pt/in) a píxeles (96 px/in)
-    return max(int(round(pt_value * (96.0 / 72.0))), 12)
+def pt_to_canvas_px(pt_value: float) -> int:
+    # Escala visible y proporcional en el lienzo de 960x540
+    return max(int(round(pt_value * 1.6)), 14)
+
+
+def find_system_font_paths(family_key: str):
+    paths = list(FONT_OPTIONS.get(family_key, []))
+    for root_dir in ("/usr/share/fonts", "/System/Library/Fonts", "C:\\Windows\\Fonts"):
+        if os.path.isdir(root_dir):
+            for dirpath, _, filenames in os.walk(root_dir):
+                for fname in filenames:
+                    low = fname.lower()
+                    if low.endswith((".ttf", ".otf")):
+                        if "mono" in family_key.lower() and "mono" in low:
+                            paths.append(os.path.join(dirpath, fname))
+                        elif "serif" in family_key.lower() and "serif" in low:
+                            paths.append(os.path.join(dirpath, fname))
+                        elif "sans" in family_key.lower() and "sans" in low:
+                            paths.append(os.path.join(dirpath, fname))
+    return paths
 
 
 @st.cache_resource
 def get_font(size_px: int, family_key: str):
-    candidates = FONT_OPTIONS.get(family_key, []) + [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "DejaVuSans-Bold.ttf",
-    ]
-    for font_name in candidates:
+    for font_name in find_system_font_paths(family_key):
         try:
             return ImageFont.truetype(font_name, size_px)
         except OSError:
             continue
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=size_px)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def hex_to_rgb(hex_color: str):
@@ -176,7 +193,7 @@ def render_line_at_size(
     align_mode: str,
     probe_draw: ImageDraw.ImageDraw,
 ) -> Image.Image:
-    font = get_font(max(size_px, 12), family_key)
+    font = get_font(max(size_px, 14), family_key)
     bbox = probe_draw.textbbox((0, 0), text, font=font)
     tw = max(bbox[2] - bbox[0], 1)
     th = max(bbox[3] - bbox[1], 1)
@@ -249,44 +266,49 @@ def render_clean_gif_frame(
             cursor_y += step_h
             continue
 
-        # El texto conserva su tamaño en pt configurado; la inclinación desplaza lateralmente el bloque
         norm_y = min(max(cursor_y / HEIGHT, 0.0), 1.0)
         perspective_width_factor = max((1.0 - tilt) + tilt * (norm_y ** 1.1), 0.55)
         block_w = int(round((WIDTH * TEXT_BLOCK_RATIO) * perspective_width_factor))
 
-        mask = render_line_at_size(
-            text=text,
-            size_px=fixed_px,
-            family_key=family_key,
-            target_box_w=block_w,
-            can_justify=can_justify,
-            align_mode=align_mode,
-            probe_draw=probe_draw,
-        )
+        # Si el texto en su tamaño fijo supera el ancho del bloque actual, baja a la siguiente línea
+        font_curr = get_font(max(fixed_px, 14), family_key)
+        sub_lines = wrap_lines(text, font_curr, block_w, probe_draw)
 
-        target_w, _ = mask.size
-        block_left = (WIDTH - block_w) // 2
-        block_right = block_left + block_w
+        for idx_sub, (sub_text, sub_can_just) in enumerate(sub_lines):
+            if not sub_text:
+                continue
+            mask = render_line_at_size(
+                text=sub_text,
+                size_px=fixed_px,
+                family_key=family_key,
+                target_box_w=block_w,
+                can_justify=(can_justify and sub_can_just),
+                align_mode=align_mode,
+                probe_draw=probe_draw,
+            )
 
-        if align_mode == "left":
-            paste_x = block_left
-        elif align_mode == "right":
-            paste_x = block_right - target_w
-        else:
-            paste_x = (WIDTH - target_w) // 2
+            target_w, _ = mask.size
+            block_left = (WIDTH - block_w) // 2
+            block_right = block_left + block_w
 
-        paste_y = int(round(cursor_y))
+            if align_mode == "left":
+                paste_x = block_left
+            elif align_mode == "right":
+                paste_x = block_right - target_w
+            else:
+                paste_x = (WIDTH - target_w) // 2
 
-        frame.paste(1, (paste_x, paste_y), mask)
+            paste_y = int(round(cursor_y + idx_sub * step_h))
+            frame.paste(1, (paste_x, paste_y), mask)
 
-        cursor_y += step_h
+        cursor_y += step_h * max(len([s for s, _ in sub_lines if s]), 1)
 
     return frame
 
 
 def build_transparent_gif() -> bytes:
-    body_px = pt_to_px(font_size_pt)
-    header_px = pt_to_px(font_size_pt + 4)
+    body_px = pt_to_canvas_px(font_size_pt)
+    header_px = pt_to_canvas_px(font_size_pt + 5)
 
     font_header = get_font(header_px, font_family)
     font_body = get_font(body_px, font_family)
@@ -374,6 +396,6 @@ with col2:
     )
     duracion_total = (frames_count * (1000 / fps)) / 1000
     st.caption(
-        f"Tamaño: **{font_size_pt} pt** ({pt_to_px(font_size_pt)} px) | "
+        f"Tamaño: **{font_size_pt} pt** ({pt_to_canvas_px(font_size_pt)} px) | "
         f"FPS: **{fps}** | Duración aprox.: **{duracion_total:.1f} s**"
     )
