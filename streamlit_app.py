@@ -88,7 +88,7 @@ with st.sidebar:
     title = st.text_input("Título", "UNA NUEVA ESPERANZA")
     body = st.text_area(
         "Texto del crawl",
-        "Es un texto de prueba.\n\n"
+        "Es un período de guerra civil.\n\n"
         "Las naves espaciales rebeldes han logrado "
         "exportar animaciones con fondo transparente "
         "para colocarlas sobre cualquier video.\n\n"
@@ -144,10 +144,10 @@ with st.sidebar:
     )
     scroll_speed = st.slider(
         "Velocidad de desplazamiento",
-        min_value=0.05,
+        min_value=0.01,
         max_value=1.80,
-        value=0.45,
-        step=0.05,
+        value=0.25,
+        step=0.01,
         help="Controla qué tan lento o rápido avanza el texto en el recorrido.",
     )
 
@@ -360,7 +360,6 @@ def _compute_vertical_foreshortening(y_pos: float, tilt: float) -> float:
 
 
 def _compute_duration_ms(prepared_lines, spacing: int, tilt: float, speed: float, frames_cnt: int, fps_val: int) -> int:
-    # Duración proporcional a la cantidad y tamaño del texto, con tope máximo de 20 segundos (20,000 ms)
     text_chars = sum(len(p["img_l"].mode) if p["img_l"] else 0 for p in prepared_lines)
     non_blank_lines = sum(1 for p in prepared_lines if not p["is_blank"])
     base_heights = [
@@ -369,11 +368,12 @@ def _compute_duration_ms(prepared_lines, spacing: int, tilt: float, speed: float
     ]
     total_h = sum(base_heights)
     volume_factor = (total_h / 240.0) + (non_blank_lines * 0.08) + (text_chars * 0.002)
-    safe_speed = max(speed, 0.05)
-    proportional_sec = min(max((1.5 + volume_factor * 1.4) / safe_speed, 1.0), 20.0)
+    safe_speed = max(speed, 0.01)
+    # Factor de lentitud adicional cuando speed es menor a 0.5 para permitir movimientos bien pausados
+    slowdown_multiplier = (0.5 / safe_speed) ** 0.65 if safe_speed < 0.5 else (1.0 / safe_speed)
+    proportional_sec = min(max((1.5 + volume_factor * 1.4) * slowdown_multiplier, 1.0), 20.0)
     total_ms = int(round(proportional_sec * 1000))
     per_frame_ms = max(int(round(total_ms / max(frames_cnt, 1))), 10)
-    # Asegura que la duración total no supere los 20 segundos
     if per_frame_ms * max(frames_cnt, 1) > 20000:
         per_frame_ms = max(20000 // max(frames_cnt, 1), 10)
     return per_frame_ms
@@ -414,9 +414,11 @@ def render_clean_gif_frame(
     end_y = -(total_perspective_h + last_non_blank_h * 1.5 + 50.0)
     total_travel = start_y - end_y
 
-    # Velocidad lineal y constante durante todo el trayecto (sin acelerar al alejarse)
-    linear_progress = min(max(progress, 0.0), 1.0)
-    current_y = start_y - linear_progress * total_travel
+    # Suavizado suave de inicio y fin (smoothstep) con avance uniforme y lento cuando scroll_speed es bajo
+    clamped_p = min(max(progress, 0.0), 1.0)
+    smooth_p = clamped_p * clamped_p * (3.0 - 2.0 * clamped_p)
+    blended_p = 0.75 * clamped_p + 0.25 * smooth_p
+    current_y = start_y - blended_p * total_travel
 
     fixed_center_x = WIDTH * 0.5
     fixed_block_w = float(WIDTH * TEXT_BLOCK_RATIO)
@@ -442,7 +444,8 @@ def render_clean_gif_frame(
             continue
 
         scaled_l = src_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
-        mask = scaled_l.point(lambda val: 255 if val > 85 else 0, mode="1")
+        # Umbral suave (68) para bordes limpios sin cortes en tildes ni "ñ" durante movimientos lentos
+        mask = scaled_l.point(lambda val: 255 if val > 68 else 0, mode="1")
 
         scaled_pad_x = p["pad_x"] * horiz_scale
         scaled_pad_y = p["pad_y"] * vert_scale
